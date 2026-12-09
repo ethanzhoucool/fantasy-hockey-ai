@@ -4,7 +4,8 @@ One run (`python3 -m fhockey gm`, started in the background by the watcher):
   1. Build a brief from ESPN: roster, free agents, schedule, open slots, news. Never chat, DMs or team names, because
      other managers write those and this run can cause moves.
   2. `claude -p` answers with a JSON plan. It has WebSearch and nothing else, so it cannot touch ESPN or any file.
-  3. Re-check every move against a fresh view (check_move), whatever Opus said, then execute it.
+  3. Re-check every move against a fresh view (check_move), whatever Opus said, and price it against any live trade
+     offer (offers.py). A move that hurts an offer is held for the owner instead. Then execute the rest.
   4. Re-run the lineup, report to events.log (kind "gm") and memory/GM_LOG.local.md, which later runs read back.
 
 Any failure means no moves and no fallback to the old rules; lineups keep running. Trades and DMs are out of scope.
@@ -26,7 +27,7 @@ import traceback
 import urllib.request
 from collections import Counter
 
-from . import actions
+from . import actions, offers
 from .claude_hook import LOCKDOWN, _env as claude_env, find_claude
 from .config import REPO_ROOT
 from .espn import USER_AGENT, EspnError, scrub
@@ -112,6 +113,10 @@ def evaluate(view, player, slot=None, status=None, waiver_date=None):
     values = [v for v in (rec["proj"], espn, avg) if v is not None]
     # No ESPN numbers at all is bad data, not a bad player: the model's fallback guess must not make him droppable.
     known = espn is not None or avg is not None
+    # Recent form (ESPN splits 2 = last 15 days, 3 = last 30): context for Opus, not part of the median or the checks.
+    l15 = (stat(player, season, 0, 2) or {}).get("appliedAverage")
+    l30 = (stat(player, season, 0, 3) or {}).get("appliedAverage")
+    rec.update(l15=l15, l30=l30)
     rec.update(espn=espn, avg=avg, median=statistics.median(values) if known else None,
                top=max(values) if known else None, owned=(player.get("ownership") or {}).get("percentOwned"),
                last_news=player.get("lastNewsDate"), has_pos=bool(player.get("eligibleSlots")))
@@ -191,6 +196,7 @@ def _player_brief(view, r, this_week, next_week, labels):
     return {
         "id": r["id"], "name": r["n"], "pos": r["pos"], "nhl_team": view.abbrev(r["pro_team"]), "injury": r["inj"],
         "model": _round(r["proj"]), "espn_proj": _round(r["espn"]), "season_avg": _round(r["avg"]), "gp": r["gp"],
+        "last15_avg": _round(r.get("l15")), "last30_avg": _round(r.get("l30")),
         "owned_pct": None if r["owned"] is None else round(r["owned"]), "last_news": news,
         "today": "game started" if r["locked"] else "plays" if r["gt"] else "no game",
         "games_this_week": games(this_week), "games_next_week": games(next_week),
@@ -235,14 +241,11 @@ def _trades_brief(view):
     outcomes = trade_outcomes(view.tx_range(TRADE_LOOKBACK))
     me, out = view.team_id, []
     for t in trades:
-        items = t.get("items") or []
-        partner = next((x for i in items if i.get("type") != "DROP"
-                        for x in (i.get("fromTeamId"), i.get("toTeamId")) if x and x != me), None)
+        s = offers.sides(t, me)
         out.append({
-            "status": trade_status(t, outcomes), "proposed_by_me": t.get("teamId") == me, "partner_team_id": partner,
-            "i_give": [names.get(i["playerId"]) for i in items if i.get("fromTeamId") == me and i.get("type") != "DROP"],
-            "i_get": [names.get(i["playerId"]) for i in items if i.get("toTeamId") == me],
-            "i_drop": [names.get(i["playerId"]) for i in items if i.get("fromTeamId") == me and i.get("type") == "DROP"],
+            "status": trade_status(t, outcomes), "proposed_by_me": t.get("teamId") == me, "partner_team_id": s["partner"],
+            "i_give": [names.get(i) for i in s["give"]], "i_get": [names.get(i) for i in s["get"]],
+            "i_drop": [names.get(i) for i in s["drop"]],
         })
     return out
 
@@ -355,6 +358,7 @@ def build_brief(view, state, opener=espn_urlopen):
         "limits": {"max_moves_this_run": g["max_moves_per_run"],
                    "max_moves_left_today": max(0, g["max_moves_per_day"] - moves_today),
                    "core_floor_skater": g["core_floor"], "core_floor_goalie": g["core_floor_goalie"],
+                   "live_offer_cut_limits": g["offer_cut_limits"],
                    "waiver_claims_blocked": view.now - gs.get("claim_failed_at", 0) < CLAIM_BLOCK_MS},
         "days": [{"day": labels[sp], **open_slots(roster, view.schedule.day(sp))} for sp in this_week + next_week],
         "this_week_ends_after": labels[this_week[-1]],
@@ -592,13 +596,13 @@ def _pos_of(entry):
     return position((entry or {}).get("player") or {})
 
 
-def apply_plan(cfg, client, plan, ids, st, now_fn, started, execute, log, progress=None):
-    """Validate each move against a fresh view, then execute it. A failed write stops the plan and is never retried.
-    Whatever goes wrong, this returns what really happened, so a problem after a write can't read as "no moves".
-    Without execute `st` must be a throwaway copy."""
+def apply_plan(cfg, client, plan, ids, st, now_fn, started, execute, log, progress=None, pricer=offers.price):
+    """Validate each move against a fresh view, price it against live offers, then execute it. A failed write stops the
+    plan and is never retried. Whatever goes wrong, this returns what really happened, so a problem after a write can't
+    read as "no moves". Without execute `st` must be a throwaway copy."""
     progress = progress if progress is not None else {"writes": 0}
     gs = st.setdefault("gm", {})
-    out = {"done": [], "rejected": [], "failed": [], "lineup": None, "incomplete": False}
+    out = {"done": [], "rejected": [], "held": [], "failed": [], "lineup": None, "incomplete": False}
     ctx = {"ids": ids, "started": started, "done": [], "base_committed": None}
     for m in plan["moves"]:
         try:
@@ -615,6 +619,20 @@ def apply_plan(cfg, client, plan, ids, st, now_fn, started, execute, log, progre
             break
         if fails:
             out["rejected"].append((m, fails))
+            continue
+        try:
+            impact = offers.check(view, m, x, ctx["done"], gs.get("offer_cuts") or {}, TRADE_LOOKBACK, pricer)
+            view.now = now_fn()  # pricing takes a while too
+            fails = check_move(m, view, my_players(view), x, budget, cfg, st, ctx)
+        except Exception as e:  # can't say what it does to a live offer, so it doesn't happen
+            out["rejected"].append((m, [f"could not price it against the live offers: {type(e).__name__}: {scrub(str(e))[:200]}"]))
+            out["incomplete"] = True
+            break
+        if fails:
+            out["rejected"].append((m, fails))
+            continue
+        if impact["hold"]:
+            out["held"].append((m, impact["hold"], view.cur))
             continue
         kind = "FREEAGENT" if x["status"] == "FREEAGENT" else "WAIVER"
         if execute:
@@ -638,6 +656,7 @@ def apply_plan(cfg, client, plan, ids, st, now_fn, started, execute, log, progre
         done = dict(m, kind=kind, sp=view.cur, ts=view.now, pos=_pos_of(x))
         ctx["done"].append(done)
         gs.setdefault("moves", []).append(done)
+        gs["offer_cuts"] = impact["cuts"]
         out["done"].append(done)
         if execute:
             save_state(cfg, st)  # right away, so a process killed before the run ends still leaves the record
@@ -671,6 +690,10 @@ def report_lines(plan, res, execute):
         else:
             verb = "ADDED" if d["kind"] == "FREEAGENT" else "WAIVER CLAIM placed"
         lines.append(f"{verb} {desc}: {d['why']}")
+    for m, why, sp in res["held"]:
+        approve = json.dumps({"add": m["add_id"], "drop": m["drop_id"], "from_sp": sp})
+        lines.append(f"HELD for Ethan's OK, +{m['add_name']} -{m['drop_name']} (to make it anyway, add {approve} to "
+                     f"planned_moves): {' / '.join(why)}. The GM's reason: {m['why']}")
     for m, fails in res["rejected"]:
         lines.append(f"rejected +{m['add_name']} -{m['drop_name']} ({'; '.join(fails)})")
     for m, kind, err in res["failed"]:
@@ -728,7 +751,7 @@ def _watch_lock(cfg, sleep):
 
 
 def run(cfg, client, notifier, log, dry_run=False, reason="manual", now=None, runner=subprocess.run,
-        opener=espn_urlopen, sleep=time.sleep):
+        opener=espn_urlopen, sleep=time.sleep, pricer=offers.price):
     """Body of `python3 -m fhockey gm`. For ESPN or Claude trouble it reports what really happened and returns 1.
     A dry run asks Opus and checks the plan, but writes nothing to ESPN, state.json or the decision log."""
     now_fn = now if callable(now) else (lambda: now) if now is not None else now_ms
@@ -738,7 +761,7 @@ def run(cfg, client, notifier, log, dry_run=False, reason="manual", now=None, ru
             return 0
         progress = {"writes": 0}
         try:
-            return _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sleep, progress)
+            return _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sleep, progress, pricer)
         except Exception as e:
             log.error("gm crashed: %s", scrub(traceback.format_exc()))
             return _fail(cfg, notifier, reason, now_fn(), None, f"{type(e).__name__}: {scrub(str(e))[:200]}",
@@ -766,10 +789,10 @@ def _fail(cfg, notifier, reason, now, cur, error, meta, dry_run, sleep, writes=0
 def _trouble(res):
     if res["failed"]:
         return res["failed"][0][2]
-    return "could not re-check a move against ESPN" if res["incomplete"] else None
+    return "could not re-check a move" if res["incomplete"] else None
 
 
-def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sleep, progress):
+def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sleep, progress, pricer):
     execute = bool(cfg["auto_execute"]) and not dry_run
     started = now_fn()
     state = load_state(cfg)
@@ -783,7 +806,7 @@ def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sl
         return _fail(cfg, notifier, reason, started, view.cur, error, meta, dry_run, sleep)
 
     if dry_run:
-        res = apply_plan(cfg, client, plan, ids, load_state(cfg), now_fn, started, False, log, progress)
+        res = apply_plan(cfg, client, plan, ids, load_state(cfg), now_fn, started, False, log, progress, pricer)
     else:
         with _watch_lock(cfg, sleep) as got:
             if not got:
@@ -791,7 +814,7 @@ def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sl
             st = load_state(cfg)
             try:
                 res = apply_plan(cfg, client, plan, ids, st if execute else load_state(cfg), now_fn, started, execute,
-                                 log, progress)
+                                 log, progress, pricer)
                 # a run that couldn't finish doesn't count as the morning's answer, so the pregame retry stays open
                 _record(st, view.cur, reason, now_fn(), not res["incomplete"], meta, _trouble(res))
             finally:
@@ -802,7 +825,7 @@ def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sl
         append_log(cfg, _header(cfg, started, view.cur, reason, execute, meta), lines, plan["remember"])
     tag = " dry run" if dry_run else ""
     message = f"GM{tag} ({reason}, {_model_label(meta)}): " + (" / ".join(lines) or "nothing to report")
-    notifier.send("gm", message, priority="high" if res["done"] or res["incomplete"] else "default")
+    notifier.send("gm", message, priority="high" if res["done"] or res["held"] or res["incomplete"] else "default")
     print(scrub(message))
     if plan["remember"] and dry_run:
         print(scrub(f"would remember: {plan['remember']}"))

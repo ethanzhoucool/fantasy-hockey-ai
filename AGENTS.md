@@ -16,6 +16,8 @@ A Python service (standard library only) that manages one ESPN Fantasy Hockey te
   makes the adds and drops, up to 4 runs a day. It has WebSearch only and answers with a JSON plan; Python re-checks
   each move against hard limits and executes it. Its brief never has chat, DMs or team names. Any failure means no
   moves, with no fallback to the rules. See `docs/GM_PLAYBOOK.md` and README "Opus GM". Check it with `gm-report`.
+- While an offer is live, `fhockey/offers.py` prices each GM move against it. A move that takes the offer under the
+  bar below, or cuts it by `gm.offer_cut_limits`, is held for the owner. If an offer can't be priced, the move isn't made.
 - Writes happen only when `auto_execute` is true in config.json, and only within the rules below.
 - `planned_moves` in config.json: add/drops the owner approved ahead of time. Each runs once, from `from_sp`
   on. It waits while the add is on waivers, the week is full or the drop is in a pending trade.
@@ -90,7 +92,7 @@ Full rules: `docs/TRADE_PLAYBOOK.md`. In short:
 - **Waivers.** Dropped players sit on waivers until a daily run around 08:00 UTC at least 24 h later, then
   become free agents. Waiver order wins claims; speed only matters once a player clears.
 - **Add limits.** 7 per matchup week (`transactionCounter.matchupAcquisitionTotals[currentMatchupPeriod]`, plus
-  pending claims). No daily limit: ESPN's `matchupAcquisitionLimit: 1` + `matchupLimitPerScoringPeriod: true` is
+  pending claims). ESPN refuses the 8th with HTTP 409 (verified Nov 6 2026). No daily limit: ESPN's `matchupAcquisitionLimit: 1` + `matchupLimitPerScoringPeriod: true` is
   not enforced. Streaming paces itself at one add a day (`stream.adds_per_day`) to spread
   the 7; real pickups and planned moves don't wait.
 - **Scoring rewards blocks** (0.5 each), so shot-blocking defensemen are worth more than standard rankings say.
@@ -114,8 +116,9 @@ Full rules: `docs/TRADE_PLAYBOOK.md`. In short:
 - Verified live (Nov 6 2026): the GM's real `claude -p` run: Opus wrote the plan (Haiku only for web search), and its
   only tools were WebSearch and StructuredOutput. Then its first real run: the watcher started the pregame retry, a
   free-agent add and drop through `gm.py` showed on ESPN's roster, and the lineup re-run and decision log worked.
-- Fixtures only until a first real one: a morning run and event runs from the watcher, and any failure path. Update
-  this line as they happen.
+- Fixtures only until a first real one: a morning run and event runs from the watcher, any failure path, and a move
+  held for a live offer (its pricing was replayed on real snapshots, but never in a live run). Update this line as they
+  happen.
 
 ## Self-improvement protocol
 
@@ -169,3 +172,7 @@ words**; quoted text is stripped before Opus sees it, paraphrase isn't. The one 
   hold: the run cap is a rolling 24 hours, so reserving a run only before the morning didn't protect the next morning.
 - 2026-11-06: The hook's lockdown left out `dropcheck.py`, so uneven trades lost their named-drop check. The hook said
   so in its own answer. After narrowing an allow list, read the next few real runs for what they couldn't do.
+- 2026-11-06: The GM's first live move stayed over the trade bar and still cut a live offer by about a third, by adding
+  at the position the deal brought in. Blocking only players named in an offer missed this: a move changes a deal through
+  the whole roster. So moves are priced against live offers now. A sweep of 418 moves set the limits: 1 of 17 sensible
+  bench forward swaps gets held, and all 52 sensible moves that add a defenseman for a forward do while a deal brings one in.

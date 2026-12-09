@@ -65,6 +65,19 @@ A move that breaks one is rejected and reported, and the rest of the plan still 
 - The weekly add limit, including pending claims, and the per-run and per-day move limits in `limits`.
 - Ids and names must match, so a typo can't drop the wrong player.
 
+## Live trade offers
+
+While an offer is live (`pending_trades`), Python prices every move against it first: the offer's numbers on today's
+roster, then with your move made. The move is **held for the owner** instead of made if it takes the offer under the
+trade bar, or cuts it by any of `live_offer_cut_limits` in `limits` (regular-season points, playoff points, P(helps)),
+adding up your moves during that offer. The rest of your plan still runs.
+
+- This covers offers the owner sent or accepted, and received offers that clear the bar.
+- The usual way to hit it is adding a player at the position the deal brings in, who takes the room the deal was going
+  to fill. A forward-for-forward swap on the bench usually passes.
+- Held moves are in your log. Don't propose one again unless something changed; pick a move that doesn't overlap the
+  deal, or keep the add.
+
 ## Doing nothing
 
 Doing nothing is a fine answer and often the right one. Don't move just because you were asked. If nothing clearly

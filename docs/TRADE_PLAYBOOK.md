@@ -55,6 +55,8 @@ in our sim is useless if no sane manager would take it. Every recommendation mus
 ## Tools (Nov 2)
 - `python3 -m fhockey snapshot` writes the all-teams league file (it replaced the old browser snapshot script). `trades/robust.py` runs the three-valuation + stress check on any list of deals;
   a deal is ROBUST when Ethan gains in 2 of 3 valuations AND under stress.
+- `trades/offer_impact.py` (Nov 6) prices live offers before and after one add and drop, with the same numbers as
+  `dropcheck.py` and `trade_eval.py`. The Opus GM runs it before each move while an offer is live.
 - Best shape found Nov 2: other managers like 2-for-1s where THEY get the best player. The deals that help
   Ethan are the ones where the two players he gets back are both startable (so the drop is a bench guy).
 

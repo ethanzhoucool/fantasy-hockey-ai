@@ -12,10 +12,18 @@ OUT = os.environ.get("FHOCKEY_PROJ_DIR") or HERE
 CUR = "20262027"
 
 def curl(kind, rep, exp):
-    q = urllib.parse.urlencode({"isAggregate": "false", "isGame": "false", "start": 0, "limit": -1, "cayenneExp": exp})
-    out = subprocess.run(["curl", "-s", "--max-time", "90", f"https://api.nhle.com/stats/rest/en/{kind}/{rep}?{q}"],
-                         capture_output=True, check=True).stdout
-    return json.loads(out)
+    # The API caps each page at 100 rows (limit=-1 no longer returns everything), so page through to "total".
+    rows, total = [], None
+    while total is None or len(rows) < total:
+        q = urllib.parse.urlencode({"isAggregate": "false", "isGame": "false", "start": len(rows), "limit": 100,
+                                    "sort": "playerId", "cayenneExp": exp})
+        out = subprocess.run(["curl", "-s", "--max-time", "90", f"https://api.nhle.com/stats/rest/en/{kind}/{rep}?{q}"],
+                             capture_output=True, check=True).stdout
+        page = json.loads(out)
+        total = page.get("total", 0)
+        if not page.get("data"): break
+        rows += page["data"]
+    return {"data": rows, "total": total}
 
 # this season to date is the model's "early" sample
 today = dt.date.today().isoformat()

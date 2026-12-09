@@ -76,12 +76,24 @@ def no_news(req, timeout=None):
     raise OSError("offline")
 
 
+def nums(reg=20.0, playoffs=5.0, p=0.9, robust=True, without=(0.0, 0.0), with_deal=(0.0, 0.0)):
+    """A live offer's numbers, shaped like trades/offer_impact.py's answer."""
+    return {"reg": reg, "playoffs": playoffs, "p": p, "espn": [10.0, 3.0], "avg": [9.0, 3.0], "stress": [8.0, 2.0],
+            "robust": robust, "without_deal": list(without), "with_deal": list(with_deal)}
+
+
+def flat_offers(cfg, rows, add, drop, deals):
+    """Live offers a move doesn't touch, so the tests about other limits aren't about offers. test_offers.py covers those."""
+    return {"offers": [{"label": d.split(":")[0], "before": nums(), "after": nums()} for d in deals]}
+
+
 class GmCase(unittest.TestCase):
     def setUp(self):
         self.env = Env(claude_bin="/opt/claude", auto_execute=True)
         self.addCleanup(self.env.close)
         self.espn = self.env.espn
         self.cfg = self.env.cfg
+        self.pricer = flat_offers
         # a clean week: no earlier free-agent adds in the fixture's transactions for today
         self.espn.d["transactions"]["34"]["transactions"] = [
             t for t in self.espn.tx(34) if t.get("type") not in ("FREEAGENT", "WAIVER") or t.get("teamId") != 4]
@@ -93,11 +105,15 @@ class GmCase(unittest.TestCase):
         client = self.env.client(writes=bool(self.cfg["auto_execute"]) and not dry_run)
         with contextlib.redirect_stdout(out):
             code = gm.run(self.cfg, client, n, get_logger(self.cfg), dry_run=dry_run, reason=reason, now=now,
-                          runner=claude, opener=no_news, sleep=sleep)
+                          runner=claude, opener=no_news, sleep=sleep, pricer=self.pricer)
         return code, n.sent, claude
 
     def adds(self):
         return [p["body"] for p in self.espn.posts if p["body"]["type"] in ("FREEAGENT", "WAIVER")]
+
+    def clear_offers(self):
+        for box in self.espn.d["transactions"].values():
+            box["transactions"] = [t for t in box["transactions"] if t.get("type") != "TRADE_PROPOSAL"]
 
 
 class BriefTest(GmCase):
@@ -748,12 +764,10 @@ class RunFlowTest(GmCase):
         self.assertNotIn("ADDED", text(sent, "gm"))
 
     def test_a_crash_rechecking_move_two_keeps_move_one(self):
-        calls = {"n": 0}
         real = gm.check_move
 
         def check(*a, **k):
-            calls["n"] += 1
-            if calls["n"] == 2:
+            if self.adds():  # move one has been written
                 raise TypeError("ESPN sent an empty body")
             return real(*a, **k)
 
@@ -876,6 +890,7 @@ class RunFlowTest(GmCase):
         self.assertIn("ADDED +Walt Whiskey -Jon Juliet", out.getvalue())
 
     def test_cli(self):
+        self.clear_offers()  # the CLI uses the real pricing script, which test_offers.py runs on its own model data
         claude = FakeClaude(envelope(plan([move()])))
         deps = cli.Deps(transport=self.espn, now=NOW, runner=claude, opener=no_news, cfg=self.cfg)
         out = io.StringIO()

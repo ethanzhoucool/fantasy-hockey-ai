@@ -100,6 +100,13 @@ DEFAULTS = {
         "core_floor_goalie": 3.5,
         "protected_players": [],  # ids or full names that can never be dropped
         "trigger_margin": 0.2,  # a newly available player wakes Opus if he beats my weakest by this much
+        # a move waits for the owner if it costs a live offer this much (regular season pts, playoff pts, P(helps)), or
+        # takes it under the trade bar. These hold the moves that really change a deal and let bench swaps through.
+        "offer_cut_limits": {"reg": 5.0, "playoffs": 3.0, "p": 0.08},
+        "offer_check_timeout_seconds": 120,
+        # for pricing live offers: {"Full Name": "YYYY-MM-DD"}, from news in the last 7 days. Without a date the sim
+        # assumes 30 days for IR and 14 for OUT, so its numbers won't match ones run with real dates.
+        "return_dates": {},
         "fa_pool_limit": 120,
         "goalie_pool_limit": 30,
         "candidates_per_position": {"F": 25, "D": 15, "G": 8},

@@ -119,6 +119,17 @@ def fit(roster, fa):
     while len(roster) < ROSTER_SIZE: roster.append(dict(n="replacement", pos="F", team="NSH", back=None, v=1.6))
     return roster
 
+def p_helps(mine, moved, after, N=60):
+    """P(trade helps): redraw every traded skater's true rate from the model's residual SD and re-run the sim."""
+    random.seed(7)
+    wins = 0
+    for _ in range(N):
+        jit = {p["n"]: max(0.5, p["v"] + random.gauss(0, SD)) if p["pos"] != "G" else p["v"] for p in moved}
+        shake = lambda r: [dict(p, v=jit[p["n"]]) if p["n"] in jit and p["pos"] != "G" else p for p in r]
+        b, n = season(shake(mine)), season(shake(after))
+        wins += (n[0] + n[1]) > (b[0] + b[1])
+    return wins / N
+
 rows = [l.rstrip("\n").split("|") for l in open(trade_file) if l.strip()]
 mine = [player(r[1], r[2], r[3] if len(r) > 3 else "") for r in rows if r[0] == "MINE"]
 theirs = [player(r[1], r[2], r[3] if len(r) > 3 else "") for r in rows if r[0] == "THEIRS"]
@@ -134,16 +145,7 @@ def after_me(m, gp): return fit([p for p in m if p["n"] not in give | drop] + gp
 base, new = season(mine), season(after_me(mine, get_p))
 reg, po = new[0] - base[0], new[1] - base[1]
 
-# uncertainty: redraw every traded skater's true rate from the model's residual SD and re-run the sim
-random.seed(7)
-moved = [p for p in mine if p["n"] in give] + get_p
-wins, N = 0, 60
-for _ in range(N):
-    jit = {p["n"]: max(0.5, p["v"] + random.gauss(0, SD)) if p["pos"] != "G" else p["v"] for p in moved}
-    shake = lambda r: [dict(p, v=jit[p["n"]]) if p["n"] in jit and p["pos"] != "G" else p for p in r]
-    b, n = season(shake(mine)), season(shake(after_me(mine, get_p)))
-    wins += (n[0] + n[1]) > (b[0] + b[1])
-pwin = wins / N
+pwin = p_helps(mine, [p for p in mine if p["n"] in give] + get_p, after_me(mine, get_p))
 
 print("GIVE " + ", ".join(f"{p['n']} {p['v']:.2f}" for p in mine if p["n"] in give))
 if drop: print("DROP " + ", ".join(f"{p['n']} {p['v']:.2f}" for p in mine if p["n"] in drop))

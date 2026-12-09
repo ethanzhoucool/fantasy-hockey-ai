@@ -223,6 +223,15 @@ directory. It answers with a JSON plan. It has no way to touch ESPN or a file.
 - `FREEAGENT` players get an add, `WAIVERS` players a claim. Writes are never retried, and a failed claim blocks claims
   for a week, since they have never been confirmed live.
 
+**Live trade offers.** An offer can be accepted at any moment, so while one is live `trades/offer_impact.py` prices each
+move that passed those limits: the offer's numbers on today's roster and with the move made. The move is held for you
+instead of made if it takes an offer under the trade bar, or cuts it by `offer_cut_limits` (5 regular-season points, 3
+playoff points or 8 points of P(helps), adding up moves during that offer). This covers offers you sent or accepted, and
+offers to you that clear the bar. A held move goes to `events.log` and the decision log at high priority, with the
+numbers and the `planned_moves` entry that makes it anyway. If an offer can't be priced, the move isn't made. Set
+`return_dates` (`{"Full Name": "YYYY-MM-DD"}`, from recent news) for injured players; without a date the sim assumes
+30 days for IR and 14 for OUT, so its numbers won't match ones run with real dates.
+
 **If anything fails** (timeout, usage limit, malformed output, a plan not written by Opus), there are no moves and no
 fallback to the old rules. Lineups continue, and the failure is reported.
 
@@ -271,7 +280,7 @@ which goes to `events.log` (and to Mac or phone alerts if you have them on). Lim
 lineup optimization, every pickup rule rejecting, weekly-limit math, streaming budget/reserve, drop eligibility
 and game-time cutoff, drop detection and dedupe, waiver-clear detection, trade/chat/injury detection, lineup
 timing, the Claude hook's rate limit, lock and read-only arguments, the Opus GM's brief, output parsing, every hard
-limit, run flow and watcher triggers (with a fake Claude), notifications, the launchd plist, the snapshot format,
+limit, holding moves for live offers, run flow and watcher triggers (with a fake Claude), notifications, the launchd plist, the snapshot format,
 and that no command leaks a cookie.
 
 Verified against a live league (Nov 2 2026): every read the service makes, a `FUTURE_ROSTER` lineup save, and
