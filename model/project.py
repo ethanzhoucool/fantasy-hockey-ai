@@ -44,15 +44,18 @@ import bt_model as M
 mdl = json.load(open(f"{DATA}/model.json"))
 norm = lambda s: unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower().replace(".", "").replace("-", " ").strip()
 E, P1, P2 = M.EARLY[CUR], M.FULL["20252026"], M.FULL["20242025"]
-proj = {}
+proj, by_pos = {}, {"F": {}, "D": {}}
 for pid, e in E.items():
     x = M.features(pid, CUR, e, P1.get(pid), P2.get(pid))
     v = M.pred_ridge(mdl["beta"], mdl["cols"], x)
-    if v >= 1.3: proj[norm(e["name"])] = round(v, 2)  # below this nobody is fantasy-relevant; keeps the paste small
+    if v < 1.3: continue  # below this nobody is fantasy-relevant; keeps the paste small
+    k, grp = norm(e["name"]), "D" if e["pos"] == "D" else "F"
+    by_pos[grp][k] = round(v, 2)
+    proj[k] = max(proj.get(k, 0), round(v, 2))  # name-only readers: two players can share a name; keep the better
 with open(f"{OUT}/proj.js", "w") as f:
     f.write(f"window.__PROJ = {json.dumps(proj, separators=(',', ':'))}; window.__PROJ_SD = {mdl['sd']:.3f}; window.__PROJ_DATE = '{today}';\n")
 tmp = f"{OUT}/proj.json.tmp"
 with open(tmp, "w") as f:
-    json.dump({"proj": proj, "sd": round(mdl["sd"], 3), "date": today}, f, separators=(",", ":"))
+    json.dump({"proj": proj, "by_pos": by_pos, "sd": round(mdl["sd"], 3), "date": today}, f, separators=(",", ":"))
 os.replace(tmp, f"{OUT}/proj.json")
 print(f"wrote {len(proj)} projections for {today} -> {OUT}/proj.json")

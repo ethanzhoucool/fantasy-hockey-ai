@@ -55,8 +55,10 @@ def espn_proj_avg(p, season):
 class Projections:
     """Rest-of-season pts/g by normalized name, written daily by model/project.py (proj.json or proj.js)."""
 
-    def __init__(self, values=None, sd=0.27, date=None, source=None):
+    def __init__(self, values=None, sd=0.27, date=None, source=None, by_pos=None):
         self.values = dict(values or {})
+        # {"F": {name: v}, "D": {name: v}}: two players can share a name (Elias Pettersson, forward and defenseman)
+        self.by_pos = by_pos or {}
         self.sd = sd
         self.date = date
         self.source = source
@@ -64,8 +66,15 @@ class Projections:
     def __len__(self):
         return len(self.values)
 
-    def get(self, name):
-        return self.values.get(norm(name))
+    def get(self, name, pos=None):
+        k = norm(name)
+        if pos in ("F", "D") and self.by_pos:
+            mine = (self.by_pos.get(pos) or {}).get(k)
+            if mine is not None:
+                return mine
+            if k in (self.by_pos.get("D" if pos == "F" else "F") or {}):
+                return None  # the name belongs to a player at the other position
+        return self.values.get(k)
 
     @classmethod
     def load(cls, path):
@@ -81,7 +90,7 @@ class Projections:
             text = f.read_text()
             if f.suffix == ".json":
                 d = json.loads(text)
-                return cls(d.get("proj", {}), d.get("sd", 0.27), d.get("date"), str(f))
+                return cls(d.get("proj", {}), d.get("sd", 0.27), d.get("date"), str(f), d.get("by_pos"))
             m = re.search(r"__PROJ\s*=\s*(\{.*?\});", text, re.S)
             sd = re.search(r"__PROJ_SD\s*=\s*([0-9.]+)", text)
             dt = re.search(r"__PROJ_DATE\s*=\s*'([^']*)'", text)
@@ -90,17 +99,21 @@ class Projections:
         return cls()
 
 
+OVERRIDE_MAX_GP = 10  # an override stands in for missing data; once he has this many games, his numbers rule
+
+
 def model_value(p, proj, season, overrides=None):
-    """bot.js value(): model projection for skaters, else a blend of this season with last season / ESPN's projection."""
+    """bot.js value(): an override while he has few games this season, else the model projection for skaters, else a
+    blend of this season with last season / ESPN's projection. Same order as model/trade_eval.py."""
     name = p.get("fullName", "")
-    if position(p) != "G":
-        v = proj.get(name)
-        if v is not None:
-            return v
-    if overrides and name in overrides:
-        return overrides[name]
     cur, last, pr = stat(p, season, 0), stat(p, season - 1, 0), stat(p, season, 1)
     gp = _gp_raw(cur)
+    if overrides and name in overrides and gp < OVERRIDE_MAX_GP:
+        return overrides[name]
+    if position(p) != "G":
+        v = proj.get(name, position(p))
+        if v is not None:
+            return v
     last_gp = _gp_raw(last)
     if last_gp >= 20:
         base = last["appliedAverage"]
@@ -115,12 +128,12 @@ def model_value(p, proj, season, overrides=None):
 def stream_value(p, proj, season, overrides=None):
     """Streaming value: model projection, else ESPN's projection, else the bot.js blend."""
     name = p.get("fullName", "")
+    if overrides and name in overrides and _gp_raw(stat(p, season, 0)) < OVERRIDE_MAX_GP:
+        return overrides[name]
     if position(p) != "G":
-        v = proj.get(name)
+        v = proj.get(name, position(p))
         if v is not None:
             return v
-    if overrides and name in overrides:
-        return overrides[name]
     e = espn_proj_avg(p, season)
     return e if e is not None else model_value(p, proj, season, overrides)
 

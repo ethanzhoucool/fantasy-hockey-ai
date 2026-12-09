@@ -163,3 +163,26 @@ class PlayerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedNameAndOverrideTest(unittest.TestCase):
+    def player(self, name, slots, gp=0, avg=1.0):
+        return {"fullName": name, "eligibleSlots": slots,
+                "stats": [{"seasonId": 2027, "statSourceId": 0, "statSplitTypeId": 0, "appliedAverage": avg,
+                           "appliedTotal": avg * gp}] if gp else []}
+
+    def test_projection_by_position(self):
+        proj = Projections({"elias pettersson": 1.99}, by_pos={"F": {"elias pettersson": 1.99},
+                                                               "D": {"elias pettersson": 1.15}})
+        self.assertEqual(proj.get("Elias Pettersson", "F"), 1.99)
+        self.assertEqual(proj.get("Elias Pettersson", "D"), 1.15)
+        self.assertEqual(proj.get("Elias Pettersson"), 1.99)
+        only_f = Projections({"elias pettersson": 1.99}, by_pos={"F": {"elias pettersson": 1.99}, "D": {}})
+        self.assertIsNone(only_f.get("Elias Pettersson", "D"))  # the name is the forward's, not his
+
+    def test_override_wins_until_he_has_games(self):
+        proj = Projections({"aleksander barkov": 1.36})
+        few = self.player("Aleksander Barkov", [0, 1], gp=3)
+        self.assertEqual(model_value(few, proj, 2027, {"Aleksander Barkov": 2.0}), 2.0)
+        many = self.player("Aleksander Barkov", [0, 1], gp=12)
+        self.assertEqual(model_value(many, proj, 2027, {"Aleksander Barkov": 2.0}), 1.36)

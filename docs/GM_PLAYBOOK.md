@@ -64,6 +64,17 @@ A move that breaks one is rejected and reported, and the rest of the plan still 
   and its add doesn't, since it can lose in waiver order.
 - The weekly add limit, including pending claims, and the per-run and per-day move limits in `limits`.
 - Ids and names must match, so a typo can't drop the wrong player.
+- The plan is for today: if the scoring day rolls over before a move runs, it is rejected.
+- Players who are OUT don't count toward the 9 F / 5 D / 2 G minimum.
+- **Season points:** a swap may lose at most `max_season_loss` points over the rest of the regular season (the
+  playoffs once they start) on any of the three values, counting each player's remaining games (goalies at a 60%
+  start share).
+- **Reserve add:** in the regular season, `reserve_adds` add stays unused each week. On the last day of the week it
+  may go on a move that loses nothing on any of the three values. The playoffs keep no reserve.
+- **Churn:** no dropping a player we added until he has played a game for us (or `keep_new_add_hours` passed), no
+  re-adding a player we dropped in the last `readd_block_days` days, and never a waiver claim on our own drop.
+- **Recent form:** no dropping a player whose `last15_avg` and `last30_avg` both beat the add's by `form_gap` or more,
+  unless the swap gains at least `form_override_starts` lineup starts this week.
 
 ## Live trade offers
 

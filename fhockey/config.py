@@ -99,6 +99,21 @@ DEFAULTS = {
         # never be dropped again. So this is only for elite ones; protect your real starters by name below.
         "core_floor_goalie": 3.5,
         "protected_players": [],  # ids or full names that can never be dropped
+        # Owner's rules, enforced in code (gm.check_move). Adds kept back each regular-season week for a surprise
+        # drop; the last day of the week may spend it on a move that loses nothing on any view. Playoffs keep none.
+        "reserve_adds": 1,
+        # a swap may cost at most this many points over the rest of the regular season (the playoffs once they start)
+        # on any of the three views (model, ESPN, season average)
+        "max_season_loss": 10.0,
+        # no dropping a player the GM added until he has played a game for us, unless this many hours have passed
+        "keep_new_add_hours": 72,
+        "readd_block_days": 7,  # no re-adding a player we dropped this recently (and never a waiver claim on one)
+        # recent form: no dropping a player whose last-15 and last-30 day averages both beat the add's by this much,
+        # unless the swap gains at least form_override_starts lineup starts this week
+        "form_gap": 0.3,
+        "form_override_starts": 2,
+        # share of his team's games a goalie starts, for counting his remaining games (an assumption, not measured)
+        "goalie_start_share": 0.6,
         "trigger_margin": 0.2,  # a newly available player wakes Opus if he beats my weakest by this much
         # a move waits for the owner if it costs a live offer this much (regular season pts, playoff pts, P(helps)), or
         # takes it under the trade bar. These hold the moves that really change a deal and let bench swaps through.

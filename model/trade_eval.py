@@ -17,8 +17,10 @@ CUR = "20262027"
 REG_END, PO_START, PO_END = "2027-03-07", "2027-03-08", "2027-04-04"
 ROSTER_SIZE = 23
 OVERRIDE = {"Aleksander Barkov": 2.0}  # missed all of last season; elite when healthy
-# from news checked Nov 1 2026; re-check anything older than 7 days (TRADE_PLAYBOOK.md)
-KNOWN_BACK = {"Nick Suzuki": "2026-11-18", "Aleksander Barkov": "2026-11-26", "Bryan Rust": "2026-12-05"}
+OVERRIDE_MAX_GP = 10  # an override stands in for missing data: once he has this many games this season, his numbers rule
+# {name: "YYYY-MM-DD"} from news in the last 7 days (TRADE_PLAYBOOK.md). A date already past is ignored, so an old entry
+# can't make a player who got hurt again look healthy.
+KNOWN_BACK = {}
 
 trade_file = sys.argv[1]
 sys.argv = [sys.argv[0], DATA]
@@ -31,13 +33,20 @@ SD = mdl["sd"]
 TODAY = dt.date.today().isoformat()
 
 # ---- skater values: ridge rest-of-season pts/g ----
+# keyed by (name, "F" or "D"): two players can share a name (Elias Pettersson the forward and the defenseman)
 SK = {}
+grp = lambda pos: "D" if pos == "D" else "F"
 E, P1, P2 = M.EARLY[CUR], M.FULL["20252026"], M.FULL["20242025"]
 for pid, e in E.items():
     x = M.features(pid, CUR, e, P1.get(pid), P2.get(pid))
-    SK[norm(e["name"])] = (M.pred_ridge(mdl["beta"], mdl["cols"], x), e["team"])
+    SK[(norm(e["name"]), grp(e["pos"]))] = (M.pred_ridge(mdl["beta"], mdl["cols"], x), e["team"], e.get("gp") or 0)
 for pid, p in P1.items():  # hurt / not yet played this season: fall back to last season
-    SK.setdefault(norm(p["name"]), (0.85 * M.per_g(p, "fp") + 0.15 * 1.5 if p["gp"] >= 20 else 1.4, p["team"]))
+    SK.setdefault((norm(p["name"]), grp(p.get("pos"))),
+                  (0.85 * M.per_g(p, "fp") + 0.15 * 1.5 if p["gp"] >= 20 else 1.4, p["team"], 0))
+
+def skater(k, pos):
+    """(value, team, games this season); the other position's entry only if the roster's position doesn't match."""
+    return SK.get((k, pos)) or SK.get((k, "D" if pos == "F" else "F")) or (1.4, None, 0)
 
 # ---- goalie values: (start share, pts per start), blended this season vs last ----
 def goalies(f):
@@ -67,7 +76,7 @@ def goalie_value(k):
 
 def back_date(name, inj):
     if inj[:2] == "20": return inj
-    if name in KNOWN_BACK and inj: return KNOWN_BACK[name]
+    if name in KNOWN_BACK and inj and KNOWN_BACK[name] > TODAY: return KNOWN_BACK[name]
     add = {"DTD": 2, "OUT": 14, "IR": 30, "SUSPENSION": 7}.get(inj.upper())
     return (dt.date.today() + dt.timedelta(days=add)).isoformat() if add else None
 
@@ -79,8 +88,8 @@ def player(name, pos, inj=""):
         p["share"], p["pps"], p["team"] = goalie_value(k)
         p["v"] = p["share"]*p["pps"]
     else:
-        v, p["team"] = SK.get(k, (1.4, None))
-        p["v"] = OVERRIDE.get(name, v)
+        v, p["team"], gp = skater(k, p["pos"])
+        p["v"] = OVERRIDE[name] if name in OVERRIDE and gp < OVERRIDE_MAX_GP else v
     if p["team"] is None: UNKNOWN.append(name)
     return p
 

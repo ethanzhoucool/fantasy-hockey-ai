@@ -358,6 +358,9 @@ def build_brief(view, state, opener=espn_urlopen):
         "limits": {"max_moves_this_run": g["max_moves_per_run"],
                    "max_moves_left_today": max(0, g["max_moves_per_day"] - moves_today),
                    "core_floor_skater": g["core_floor"], "core_floor_goalie": g["core_floor_goalie"],
+                   **{k: g[k] for k in ("reserve_adds", "max_season_loss", "keep_new_add_hours", "readd_block_days",
+                                        "form_gap", "form_override_starts")},
+                   "season_phase": season_horizon(view)[1],
                    "live_offer_cut_limits": g["offer_cut_limits"],
                    "waiver_claims_blocked": view.now - gs.get("claim_failed_at", 0) < CLAIM_BLOCK_MS},
         "days": [{"day": labels[sp], **open_slots(roster, view.schedule.day(sp))} for sp in this_week + next_week],
@@ -368,7 +371,7 @@ def build_brief(view, state, opener=espn_urlopen):
         "protected_players": g["protected_players"],
         "recent_moves": recent_moves(view),
     }
-    return brief, {"roster": {r["id"] for r in roster}, "free_agents": {r["id"] for r in pool}}
+    return brief, {"roster": {r["id"] for r in roster}, "free_agents": {r["id"] for r in pool}, "sp": view.cur}
 
 
 def _read_tail(path, chars):
@@ -506,6 +509,120 @@ def ask_opus(cfg, prompt, runner=subprocess.run):
 # ---------------------------------------------------------------- hard limits
 
 
+VIEWS = (("proj", "model"), ("espn", "ESPN"), ("avg", "season average"))
+
+
+def season_horizon(view):
+    """(last scoring period that counts, "regular season" or "playoffs"). ESPN maps a matchup to week numbers; the
+    regular season is the run of one-week matchups, the playoffs the multi-week ones after it."""
+    mps = view.settings.get("matchupPeriods") or {}
+    last_week = None
+    for _, weeks in sorted((int(k), v) for k, v in mps.items()):
+        if len(weeks) > 1:
+            break
+        last_week = weeks[-1]
+    this = mps.get(str(view.mp)) or mps.get(view.mp)
+    season_end = max(view.schedule.games) if view.schedule.games else view.cur
+    if not this or last_week is None or len(this) > 1:
+        return season_end, ("playoffs" if this and len(this) > 1 else "regular season")
+    reg_end = view.cur + max(1, view.days_left_in_week()) - 1 + 7 * (last_week - this[-1])
+    return (reg_end, "regular season") if reg_end >= view.cur else (season_end, "playoffs")
+
+
+def games_left(view, r, end, g):
+    """His team's games from today to `end`, today only if it hasn't started; goalies scaled by their start share."""
+    n = sum(1 for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp)
+            and not (sp == view.cur and r["locked"]))
+    return n * g["goalie_start_share"] if r["pos"] == "G" else n
+
+
+def season_loss(view, drop, add, end, g):
+    """Points the swap loses over the horizon on each view both players have (negative = it gains)."""
+    gd, ga = games_left(view, drop, end, g), games_left(view, add, end, g)
+    return {label: drop[k] * gd - add[k] * ga for k, label in VIEWS if drop.get(k) is not None and add.get(k) is not None}
+
+
+def _starts(rows, day):
+    n = Counter(r["pos"] for r in rows if r["slot"] != SLOT["IR"] and r["inj"] not in OUT and r["pro_team"] in day)
+    f, d = min(n["F"], ROSTER_MIN["F"]), min(n["D"], ROSTER_MIN["D"])
+    return f + d + min(CAP[SLOT["UTIL"]], n["F"] - f + n["D"] - d) + min(n["G"], ROSTER_MIN["G"])
+
+
+def start_gain(view, roster, drop, add):
+    """Lineup starts the swap adds over the rest of this matchup week (a starter whose game began today stays)."""
+    after = [r for r in roster if r["id"] != drop["id"]] + [add]
+    gain = 0
+    for sp in range(view.cur, view.cur + max(1, view.days_left_in_week())):
+        day = view.schedule.day(sp)
+        if sp == view.cur:
+            gain += _starts([r for r in after if r is not add or not add["locked"]], day) - _starts(roster, day)
+        else:
+            gain += _starts(after, day) - _starts(roster, day)
+    return gain
+
+
+def my_history(view, gs):
+    """{"added": {id: sp}, "dropped": {id: sp}}: my executed adds and drops in the lookback, latest first wins."""
+    added, dropped = {}, {}
+    for t in view.tx_range(TRADE_LOOKBACK):
+        if t.get("teamId") != view.team_id or t.get("status") != "EXECUTED" or t.get("type") not in ("FREEAGENT", "WAIVER"):
+            continue
+        sp = int(t.get("scoringPeriodId") or t.get("_sp") or view.cur)
+        for i in t.get("items") or []:
+            box = added if i.get("type") == "ADD" else dropped if i.get("type") == "DROP" else None
+            if box is not None and i.get("playerId") is not None:
+                box[i["playerId"]] = max(sp, box.get(i["playerId"], 0))
+    for m in gs.get("moves") or []:  # ESPN's list can lag behind this service's own writes
+        if m.get("sp") is not None:
+            added[m.get("add_id")] = max(m["sp"], added.get(m.get("add_id"), 0))
+            dropped[m.get("drop_id")] = max(m["sp"], dropped.get(m.get("drop_id"), 0))
+    return {"added": added, "dropped": dropped}
+
+
+def owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed):
+    """The owner's standing rules that used to live only in the prompt: season-points check, reserve add, churn and
+    recent form. Empty = fine."""
+    g, limit = cfg["gm"], cfg["rules"]["weekly_add_limit"]
+    fails = []
+    end, phase = season_horizon(view)
+    loss = season_loss(view, drop, add, end, g)
+    worst = max(loss.items(), key=lambda kv: kv[1]) if loss else None
+    if worst and worst[1] > g["max_season_loss"]:
+        fails.append(f"loses {worst[1]:.1f} pts over the {phase} on the {worst[0]} view (max {g['max_season_loss']:g})")
+
+    reserve = 0 if phase == "playoffs" else int(g["reserve_adds"])
+    if reserve and limit - reserve < committed + 1 <= limit:
+        last_day = view.days_left_in_week() <= 1
+        if not last_day:
+            fails.append(f"keeps {reserve} add in reserve: {committed}/{limit} used")
+        elif not loss or max(loss.values()) > 0:
+            fails.append("the reserve add on the last day is only for a move that loses nothing on any view")
+
+    hist = my_history(view, gs)
+    days = int(g["readd_block_days"])
+    dropped_at = hist["dropped"].get(add["id"])
+    if dropped_at is not None and add["status"] == "WAIVERS":
+        fails.append(f"no waiver claim on our own drop ({add['n']}, dropped {view.cur - dropped_at} days ago)")
+    elif dropped_at is not None and view.cur - dropped_at < days:
+        fails.append(f"we dropped {add['n']} {view.cur - dropped_at} days ago (no re-add within {days} days)")
+    added_at = hist["added"].get(drop["id"])
+    if added_at is not None and (view.cur - added_at) * 24 < g["keep_new_add_hours"]:
+        played = any(drop["pro_team"] in view.schedule.day(sp) for sp in range(added_at, view.cur))
+        if not played:
+            fails.append(f"{drop['n']} was added {view.cur - added_at} days ago and hasn't played for us yet")
+
+    same_kind = (drop["pos"] == "G") == (add["pos"] == "G")
+    form = [(drop.get(k), add.get(k)) for k in ("l15", "l30")]
+    if same_kind and all(a is not None and b is not None for a, b in form) \
+            and all(a - b >= g["form_gap"] for a, b in form):
+        gain = start_gain(view, roster, drop, add)
+        if gain < g["form_override_starts"]:
+            fails.append(f"{drop['n']} is in better form (last 15 {form[0][0]:.2f} vs {form[0][1]:.2f}, last 30 "
+                         f"{form[1][0]:.2f} vs {form[1][1]:.2f}) and the swap gains {gain} starts this week "
+                         f"(needs {g['form_override_starts']})")
+    return fails
+
+
 def check_move(m, view, roster, x, budget, cfg, st, ctx):
     """Every reason this move must not happen (empty = allowed), whatever Opus said.
     roster and budget come from a view loaded just now, x is a fresh read of the add (None if ESPN doesn't know him)."""
@@ -528,6 +645,8 @@ def check_move(m, view, roster, x, budget, cfg, st, ctx):
         fails.append("player already used by a move this run")
     if not view.schedule.games:
         fails.append("no NHL schedule from ESPN, so it can't tell whose game has started")
+    if ctx["ids"].get("sp") is not None and ctx["ids"]["sp"] != view.cur:
+        fails.append(f"the day rolled over since the plan (scoring period {ctx['ids']['sp']} -> {view.cur})")
 
     # the add
     p = (x or {}).get("player") or {}
@@ -563,7 +682,8 @@ def check_move(m, view, roster, x, budget, cfg, st, ctx):
 
     # The roster afterwards, worst case. ESPN's roster can lag, so this run's moves count as done. A claim can still
     # lose in waiver order, so a claim's drop counts and its add doesn't.
-    pos = {r["id"]: r["pos"] for r in roster if r["slot"] != SLOT["IR"]}
+    # a player who is OUT can't fill a slot, so he doesn't count toward the minimum
+    pos = {r["id"]: r["pos"] for r in roster if r["slot"] != SLOT["IR"] and r["inj"] not in OUT}
     for c in budget.pending_claims:
         pos.pop(c.get("drop"), None)
     for d in done:
@@ -584,6 +704,9 @@ def check_move(m, view, roster, x, budget, cfg, st, ctx):
     committed = max(budget.committed, ctx["base_committed"] + len(done))
     if committed + 1 > limit:
         fails.append(f"weekly limit: {committed}/{limit} used incl. pending claims")
+    if drop is not None and p and not any(f.startswith(drop["n"] + ":") for f in fails):
+        add = evaluate(view, p, status=status, waiver_date=(x or {}).get("waiverProcessDate"))
+        fails += owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed)
     if len(done) >= g["max_moves_per_run"]:
         fails.append(f"already {len(done)} moves this run (max {g['max_moves_per_run']})")
     today = sum(1 for d in gs.get("moves") or [] if d.get("sp") == view.cur)

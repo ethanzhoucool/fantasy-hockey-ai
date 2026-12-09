@@ -517,6 +517,7 @@ class RailTest(GmCase):
     def test_same_position_swap_is_fine_when_short(self):
         entries = self.espn.team4["roster"]["entries"]
         entries[:] = [e for e in entries if e["playerId"] not in (1106, 1105)]  # 4 D, already short
+        self.espn.d["transactions"]["33"]["transactions"] = []  # Pat Papa was added yesterday; not what this tests
         self.run_gm(FakeClaude(envelope(plan([move(add=(1405, "Yan Yankee"), drop=(1104, "Pat Papa"))]))))
         self.assertEqual(len(self.adds()), 1)
 
@@ -1168,3 +1169,118 @@ class WatcherGmTest(GmCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnerRuleTest(GmCase):
+    """The owner's standing rules, enforced in code: day rollover, injured players and the roster minimum."""
+
+    def test_a_plan_from_yesterday_is_rejected(self):
+        real = gm.build_brief
+
+        def brief(view, state, opener=None):
+            b, ids = real(view, state, opener)
+            return b, dict(ids, sp=view.cur - 1)
+
+        gm.build_brief = brief
+        self.addCleanup(setattr, gm, "build_brief", real)
+        _, sent, _ = self.run_gm(FakeClaude(envelope(plan([move()]))))
+        self.assertEqual(self.adds(), [])
+        self.assertIn("the day rolled over since the plan", text(sent, "gm"))
+
+    def test_an_out_player_does_not_count_toward_the_minimum(self):
+        self.espn.roster_player(1106)["playerPoolEntry"]["player"]["injuryStatus"] = "OUT"  # 6 D, 5 healthy
+        _, sent, _ = self.run_gm(FakeClaude(envelope(plan([move(drop=(1105, "Quin Quebec"))]))))
+        self.assertEqual(self.adds(), [])
+        self.assertIn("would leave 4 D on the roster (need 5)", text(sent, "gm"))
+
+    def test_a_fresh_add_that_has_not_played_stays(self):
+        # the fixture's Pat Papa was added yesterday and his team had no game since
+        _, sent, _ = self.run_gm(FakeClaude(envelope(plan([move(add=(1405, "Yan Yankee"), drop=(1104, "Pat Papa"))]))))
+        self.assertEqual(self.adds(), [])
+        self.assertIn("Pat Papa was added 1 days ago and hasn't played for us yet", text(sent, "gm"))
+
+
+class FakeView:
+    """Just what the owner-rule helpers read."""
+
+    def __init__(self, cur=100, mp=15, days_left=4, games=None, txs=(), mps=None):
+        from fhockey.league import Schedule
+        self.cur, self.mp, self.team_id, self._left, self._txs = cur, mp, 4, days_left, list(txs)
+        self.schedule = Schedule(games if games is not None else {sp: {1: 0, 2: 0} for sp in range(1, 190)})
+        self.settings = {"matchupPeriods": mps or {**{str(i): [i] for i in range(1, 24)}, "24": [24, 25], "25": [26, 27]}}
+
+    def days_left_in_week(self):
+        return self._left
+
+    def tx_range(self, back):
+        return self._txs
+
+
+def rec(pid, name, pos="F", team=1, proj=1.5, espn=1.5, avg=1.5, l15=1.5, l30=1.5, status=None):
+    return {"id": pid, "n": name, "pos": pos, "pro_team": team, "proj": proj, "espn": espn, "avg": avg, "l15": l15,
+            "l30": l30, "status": status, "slot": 0, "inj": "ACTIVE", "locked": False}
+
+
+class OwnerRuleUnitTest(unittest.TestCase):
+    def setUp(self):
+        from fhockey.config import DEFAULTS
+        self.cfg = {"gm": dict(DEFAULTS["gm"]), "rules": {"weekly_add_limit": 7}}
+
+    def fails(self, drop, add, view=None, committed=0, gs=None, roster=None):
+        view = view or FakeView()
+        roster = roster if roster is not None else [drop]
+        return gm.owner_rule_fails({}, view, roster, drop, add, None, self.cfg, gs or {}, committed)
+
+    def test_horizon_is_the_regular_season_then_the_playoffs(self):
+        # week 15 with 4 days left: this week ends at sp 103, then 8 more weeks to week 23
+        self.assertEqual(gm.season_horizon(FakeView(cur=100, mp=15, days_left=4)), (103 + 56, "regular season"))
+        self.assertEqual(gm.season_horizon(FakeView(cur=160, mp=24, days_left=14)), (189, "playoffs"))
+
+    def test_a_swap_that_loses_over_ten_season_points_is_rejected(self):
+        drop, add = rec(1, "Keeper", proj=1.8, espn=1.8, avg=1.8), rec(2, "Worse", proj=1.6, espn=1.9, avg=1.9)
+        f = self.fails(drop, add)  # 0.2/g on the model over ~60 games = ~12 pts
+        self.assertTrue(any("on the model view (max 10)" in x for x in f), f)
+        self.assertEqual(self.fails(drop, rec(3, "Even", proj=1.75, espn=1.9, avg=1.9)), [])
+
+    def test_goalie_games_are_scaled_by_start_share(self):
+        view = FakeView()
+        g = rec(1, "Goalie", pos="G")
+        self.assertAlmostEqual(gm.games_left(view, g, 109, self.cfg["gm"]), 10 * 0.6)
+
+    def test_reserve_add_is_kept_until_the_last_day(self):
+        drop, add = rec(1, "A"), rec(2, "B")
+        self.assertIn("keeps 1 add in reserve: 6/7 used", self.fails(drop, add, committed=6))
+        self.assertEqual(self.fails(drop, add, committed=5), [])
+        # last day: allowed only for a move that loses nothing on any view
+        last = FakeView(days_left=1)
+        self.assertEqual(self.fails(drop, rec(3, "Better", proj=1.6, espn=1.6, avg=1.6), view=last, committed=6), [])
+        self.assertTrue(self.fails(drop, rec(4, "Worse", proj=1.45), view=last, committed=6))
+        # playoffs: no reserve
+        self.assertEqual(self.fails(drop, add, view=FakeView(cur=160, mp=24, days_left=14), committed=6), [])
+
+    def test_no_readd_within_a_week_and_no_claim_on_our_drop(self):
+        tx = [{"teamId": 4, "status": "EXECUTED", "type": "FREEAGENT", "scoringPeriodId": 97,
+               "items": [{"playerId": 9, "type": "ADD"}, {"playerId": 2, "type": "DROP"}]}]
+        view = FakeView(txs=tx)
+        self.assertIn("we dropped B 3 days ago (no re-add within 7 days)", self.fails(rec(1, "A"), rec(2, "B"), view))
+        claim = rec(2, "B", status="WAIVERS")
+        self.assertTrue(any("no waiver claim on our own drop" in x for x in self.fails(rec(1, "A"), claim, view)))
+        self.assertEqual(self.fails(rec(1, "A"), rec(2, "B"), FakeView(cur=104, txs=tx)), [])
+
+    def test_a_fresh_add_needs_a_game_before_it_can_go(self):
+        gs = {"moves": [{"sp": 99, "add_id": 1, "drop_id": 8}]}
+        no_games = FakeView(games={sp: {2: 0} for sp in range(1, 190)})
+        self.assertIn("A was added 1 days ago and hasn't played for us yet", self.fails(rec(1, "A"), rec(2, "B"), no_games, gs=gs))
+        self.assertEqual(self.fails(rec(1, "A"), rec(2, "B"), FakeView(), gs=gs), [])  # his team played on sp 99
+        self.assertEqual(self.fails(rec(1, "A"), rec(2, "B"), FakeView(cur=102, games=no_games.schedule.games), gs=gs), [])
+
+    def test_better_form_blocks_the_drop_unless_the_swap_gains_starts(self):
+        hot, cold = rec(1, "Hot", l15=2.4, l30=2.2), rec(2, "Cold", l15=1.6, l30=1.7)
+        f = self.fails(hot, cold)
+        self.assertTrue(any("Hot is in better form" in x and "gains 0 starts" in x for x in f), f)
+        # the add's team plays the next 3 days and the drop's doesn't, with slots open: 3 starts gained
+        games = {sp: {2: 0} for sp in range(1, 190)}
+        self.assertEqual(self.fails(rec(1, "Hot", team=1, l15=2.4, l30=2.2), rec(2, "Cold", team=2, l15=1.6, l30=1.7),
+                                    FakeView(days_left=3, games=games)), [])
+        # goalie for skater: form isn't comparable
+        self.assertEqual(self.fails(hot, rec(3, "G", pos="G", proj=3.0, espn=3.0, avg=3.0, l15=1.0, l30=1.0)), [])

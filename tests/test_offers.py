@@ -552,3 +552,36 @@ class RealPricerTest(GmCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.adds(), [])
         self.assertIn("could not price it against the live offers", text(sent, "gm"))
+
+
+class SharedNameTest(unittest.TestCase):
+    """Two NHL players can share a name (Elias Pettersson, forward and defenseman): each keeps his own value."""
+
+    def test_trade_eval_values_each_by_position(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            skaters = {**{k: ("C", "AAA", v) for k, v in FORWARDS.items()},
+                       **{k: ("D", "BBB", v) for k, v in DEFENSEMEN.items()}, "Other Wing": ("L", "AAA", 1.8)}
+            build_model_data(root / "data", skaters, GOALIES)
+            # a second "Defense A" who is a forward, scoring far more
+            f = root / "data" / "skater_summary_20262027_early.json"
+            rows = json.loads(f.read_text())
+            twin = dict(next(r for r in rows if r["skaterFullName"] == "Defense A"), playerId=999, positionCode="C",
+                        assists=25.0, teamAbbrevs="AAA")
+            f.write_text(json.dumps(rows + [twin]))
+            for rep, extra in (("realtime", {"hits": 0, "blockedShots": 0}), ("timeonice", {"ppTimeOnIcePerGame": 0})):
+                g = root / "data" / f"skater_{rep}_20262027_early.json"
+                g.write_text(json.dumps(json.loads(g.read_text()) + [dict(playerId=999, **extra)]))
+            env = dict(os.environ, FHOCKEY_MODEL_DATA=str(root / "data"))
+            values = {}
+            for pos in ("D", "F"):
+                trade = root / "trade.txt"
+                lines = [f"MINE|{n}|F|" for n in FORWARDS] + [f"MINE|{n}|D|" for n in DEFENSEMEN if n != "Defense A"]
+                lines += [f"MINE|Defense A|{pos}|", "GIVE|Defense A", "GET|Other Wing"]
+                trade.write_text("\n".join(lines) + "\n")
+                r = subprocess.run([sys.executable, "-I", str(REPO_ROOT / "model" / "trade_eval.py"), str(trade)],
+                                   env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                values[pos] = float(re.search(r"GIVE Defense A ([\d.]+)", r.stdout)[1])
+            self.assertAlmostEqual(values["D"], DEFENSEMEN["Defense A"], places=2)
+            self.assertAlmostEqual(values["F"], 2.5, places=2)
