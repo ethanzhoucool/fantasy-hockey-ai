@@ -112,7 +112,7 @@ DEFAULTS = {
         # unless the swap gains at least form_override_starts lineup starts this week
         "form_gap": 0.3,
         "form_override_starts": 2,
-        # share of his team's games a goalie starts, for counting his remaining games (an assumption, not measured)
+        # prior for a goalie's start share (an assumption, not measured); gm.start_share pulls his real share toward it
         "goalie_start_share": 0.6,
         "trigger_margin": 0.2,  # a newly available player wakes Opus if he beats my weakest by this much
         # a move waits for the owner if it costs a live offer this much (regular season pts, playoff pts, P(helps)), or

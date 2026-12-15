@@ -67,8 +67,9 @@ A move that breaks one is rejected and reported, and the rest of the plan still 
 - The plan is for today: if the scoring day rolls over before a move runs, it is rejected.
 - Players who are OUT don't count toward the 9 F / 5 D / 2 G minimum.
 - **Season points:** a swap may lose at most `max_season_loss` points over the rest of the regular season (the
-  playoffs once they start) on any of the three values, counting each player's remaining games (goalies at a 60%
-  start share).
+  playoffs once they start) on any of the three values, counting each player's remaining games (a goalie at his share of
+  his team's games so far, pulled toward 60%). A backup filling in for a hurt starter is worth more than that while
+  the starter is out: weigh the news.
 - **Reserve add:** in the regular season, `reserve_adds` add stays unused each week. On the last day of the week it
   may go on a move that loses nothing on any of the three values. The playoffs keep no reserve.
 - **Churn:** no dropping a player we added until he has played a game for us (or `keep_new_add_hours` passed), no

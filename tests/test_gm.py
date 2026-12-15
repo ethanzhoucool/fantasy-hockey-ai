@@ -1217,7 +1217,7 @@ class FakeView:
 
 
 def rec(pid, name, pos="F", team=1, proj=1.5, espn=1.5, avg=1.5, l15=1.5, l30=1.5, status=None):
-    return {"id": pid, "n": name, "pos": pos, "pro_team": team, "proj": proj, "espn": espn, "avg": avg, "l15": l15,
+    return {"id": pid, "n": name, "pos": pos, "gp": 0, "pro_team": team, "proj": proj, "espn": espn, "avg": avg, "l15": l15,
             "l30": l30, "status": status, "slot": 0, "inj": "ACTIVE", "locked": False}
 
 
@@ -1244,8 +1244,10 @@ class OwnerRuleUnitTest(unittest.TestCase):
 
     def test_goalie_games_are_scaled_by_start_share(self):
         view = FakeView()
-        g = rec(1, "Goalie", pos="G")
-        self.assertAlmostEqual(gm.games_left(view, g, 109, self.cfg["gm"]), 10 * 0.6)
+        new = rec(1, "Goalie", pos="G")  # before his team has played: the prior
+        self.assertAlmostEqual(gm.games_left(FakeView(cur=1), new, 10, self.cfg["gm"]), 10 * 0.6)
+        backup = dict(rec(2, "Backup", pos="G"), gp=20)  # 20 of his team's 99 games
+        self.assertAlmostEqual(gm.games_left(view, backup, 109, self.cfg["gm"]), 10 * (20 + 6) / (99 + 10))
 
     def test_reserve_add_is_kept_until_the_last_day(self):
         drop, add = rec(1, "A"), rec(2, "B")
@@ -1283,4 +1285,4 @@ class OwnerRuleUnitTest(unittest.TestCase):
         self.assertEqual(self.fails(rec(1, "Hot", team=1, l15=2.4, l30=2.2), rec(2, "Cold", team=2, l15=1.6, l30=1.7),
                                     FakeView(days_left=3, games=games)), [])
         # goalie for skater: form isn't comparable
-        self.assertEqual(self.fails(hot, rec(3, "G", pos="G", proj=3.0, espn=3.0, avg=3.0, l15=1.0, l30=1.0)), [])
+        self.assertEqual(self.fails(hot, dict(rec(3, "G", pos="G", proj=3.0, espn=3.0, avg=3.0, l15=1.0, l30=1.0), gp=60)), [])

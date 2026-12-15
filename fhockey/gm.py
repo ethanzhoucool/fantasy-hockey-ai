@@ -529,11 +529,19 @@ def season_horizon(view):
     return (reg_end, "regular season") if reg_end >= view.cur else (season_end, "playoffs")
 
 
+def start_share(view, r, g):
+    """A goalie's share of his team's games so far, pulled toward goalie_start_share by 10 games of prior, so a backup
+    isn't valued like a starter and a few games don't swing it. ESPN's gp for a goalie counts relief outings too."""
+    team_gp = sum(1 for sp in range(1, view.cur) if r["pro_team"] in view.schedule.day(sp))
+    prior = 10
+    return min(1.0, ((r.get("gp") or 0) + g["goalie_start_share"] * prior) / (team_gp + prior))
+
+
 def games_left(view, r, end, g):
     """His team's games from today to `end`, today only if it hasn't started; goalies scaled by their start share."""
     n = sum(1 for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp)
             and not (sp == view.cur and r["locked"]))
-    return n * g["goalie_start_share"] if r["pos"] == "G" else n
+    return n * start_share(view, r, g) if r["pos"] == "G" else n
 
 
 def season_loss(view, drop, add, end, g):
