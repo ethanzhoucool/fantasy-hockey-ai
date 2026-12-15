@@ -24,6 +24,13 @@ Each player in the brief has three values, in fantasy points per game:
 - `espn_proj`: ESPN's projection.
 - `season_avg` with `gp`: what he has actually done. Small samples lie.
 
+Opponents matter. Each game in `games_this_week` and `games_next_week` names the opponent, and `team_strength`
+gives every NHL team's points percentage and goals for and against per game. `value_this_week_vs_opponents` (and
+next week's) adds up a player's expected points over those games. For a skater, each game is scaled by how many goals
+the opponent allows. For a goalie, each game uses his start share, his win chance against that opponent (a win is 4)
+and the opponent's scoring (each goal against is -2). A goalie facing a top team can be worth about zero that night.
+These totals don't know which days have open slots: check `days`.
+
 **Never cut a real asset on one number.** Compare all three, and use `owned_pct` as the market's opinion. A model-
 only edge has been wrong before: one defenseman the model had at 2.02 was projected at 2.31 by ESPN and was actually
 scoring 2.36. Check `news` and `last_news` for role changes, injuries and line moves. Anything you rely on must be

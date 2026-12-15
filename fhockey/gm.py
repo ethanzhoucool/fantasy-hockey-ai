@@ -40,6 +40,7 @@ MIN = 60_000
 DAY_MS = 86_400_000
 NEWS_URL = "https://site.api.espn.com/apis/fantasy/v2/games/fhl/news/players?playerId={}&limit=2"
 NEWS_MAX_AGE_DAYS = 14
+STANDINGS_URL = "https://site.api.espn.com/apis/v2/sports/hockey/nhl/standings"
 ROSTER_MIN = {"F": CAP[SLOT["F"]], "D": CAP[SLOT["D"]], "G": CAP[SLOT["G"]]}
 RECENT_DAYS = 7
 CLAIM_BLOCK_MS = 7 * DAY_MS  # waiver claims were never confirmed live: after a failure, stop trying for a week
@@ -188,9 +189,14 @@ def _weeks(view):
     return this_week, next_week, labels
 
 
-def _player_brief(view, r, this_week, next_week, labels):
+def _player_brief(view, r, this_week, next_week, labels, strength=None):
     def games(sps):
-        return [labels[sp] for sp in sps if r["pro_team"] in view.schedule.day(sp)]
+        out = []
+        for sp in sps:
+            if r["pro_team"] in view.schedule.day(sp):
+                opp = view.schedule.opponent(sp, r["pro_team"])
+                out.append(labels[sp] + (f" vs {view.abbrev(opp)}" if opp is not None else ""))
+        return out
 
     news = dt.datetime.fromtimestamp(r["last_news"] / 1000, view.cfg.tz()).date().isoformat() if r["last_news"] else None
     return {
@@ -200,6 +206,8 @@ def _player_brief(view, r, this_week, next_week, labels):
         "owned_pct": None if r["owned"] is None else round(r["owned"]), "last_news": news,
         "today": "game started" if r["locked"] else "plays" if r["gt"] else "no game",
         "games_this_week": games(this_week), "games_next_week": games(next_week),
+        "value_this_week_vs_opponents": week_value(view, r, this_week, strength or {}, view.cfg["gm"]),
+        "value_next_week_vs_opponents": week_value(view, r, next_week, strength or {}, view.cfg["gm"]),
     }
 
 
@@ -300,6 +308,60 @@ def fetch_news(opener, player_id, now):
     return out
 
 
+def team_strength(opener, schedule):
+    """{proTeamId: {"pts_pct", "gf", "ga"}} per game, from ESPN's NHL standings, matched on the team nickname.
+    Any failure means {} and every opponent counts as average."""
+    req = urllib.request.Request(STANDINGS_URL, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    by_name = {}
+    try:
+        with opener(req, timeout=10) as r:
+            data = json.loads(r.read())
+        for conf in data.get("children") or []:
+            for e in (conf.get("standings") or {}).get("entries") or []:
+                st = {x.get("name"): x.get("value") for x in e.get("stats") or []}
+                gp = st.get("gamesPlayed") or 0
+                if gp:
+                    by_name[norm((e.get("team") or {}).get("name"))] = {
+                        "pts_pct": (st.get("points") or 0) / (2 * gp), "gf": (st.get("pointsFor") or 0) / gp,
+                        "ga": (st.get("pointsAgainst") or 0) / gp}
+    except Exception:
+        return {}
+    return {tid: by_name[norm(n)] for tid, n in schedule.names.items() if n and norm(n) in by_name}
+
+
+def _league_avg(strength):
+    n = len(strength)
+    return {k: sum(t[k] for t in strength.values()) / n for k in ("pts_pct", "gf", "ga")} if n else None
+
+
+def game_value(view, r, sp, strength, g):
+    """Expected fantasy points from one of his team's games, adjusted for the opponent (our own formula):
+    - skater: his per-game value times 1 + half of (opponent's goals against per game / league average - 1). Half,
+      because shots, hits and blocks depend much less on the opponent than goals and assists do.
+    - goalie: start share times (per-game value + 4 x the change in win chance + -2 x the opponent's goals for per
+      game above the league average). Win chance from points percentage by log5 against an average opponent."""
+    base = r.get("median")
+    if base is None:
+        return None
+    lg = _league_avg(strength)
+    o, me = strength.get(view.schedule.opponent(sp, r["pro_team"])), strength.get(r["pro_team"])
+    if r["pos"] != "G":
+        return base * (1 + 0.5 * (o["ga"] / lg["ga"] - 1)) if o and lg and lg["ga"] else base
+    adj = 0.0
+    if o and me and lg:
+        a, b = me["pts_pct"], o["pts_pct"]
+        win = a * (1 - b) / (a * (1 - b) + b * (1 - a)) if 0 < a < 1 and 0 < b < 1 else a
+        adj = 4 * (win - a) - 2 * (o["gf"] - lg["gf"])
+    return start_share(view, r, g) * (base + adj)
+
+
+def week_value(view, r, sps, strength, g):
+    """Sum of game_value over his team's games on these days (today only if it hasn't started)."""
+    vals = [game_value(view, r, sp, strength, g) for sp in sps
+            if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and r["locked"])]
+    return None if any(v is None for v in vals) else round(sum(vals), 1)
+
+
 def _matchup_score(view):
     try:
         m = view.client.matchup()
@@ -326,8 +388,10 @@ def build_brief(view, state, opener=espn_urlopen):
     trades = budget.pending_trade_ids
     claimed = budget.claimed_drops()
 
+    strength = team_strength(opener, view.schedule)
+
     def player(r, **more):
-        return dict(_player_brief(view, r, this_week, next_week, labels), **more)
+        return dict(_player_brief(view, r, this_week, next_week, labels, strength), **more)
 
     my_rows = [player(r, slot=SLOT_NAME.get(r["slot"], r["slot"]),
                       cannot_drop_because=drop_blockers(r, trades, claimed, g)) for r in roster]
@@ -365,6 +429,8 @@ def build_brief(view, state, opener=espn_urlopen):
                    "waiver_claims_blocked": view.now - gs.get("claim_failed_at", 0) < CLAIM_BLOCK_MS},
         "days": [{"day": labels[sp], **open_slots(roster, view.schedule.day(sp))} for sp in this_week + next_week],
         "this_week_ends_after": labels[this_week[-1]],
+        "team_strength": {view.abbrev(t): {"pts_pct": round(x["pts_pct"], 3), "gf_per_game": round(x["gf"], 2),
+                                           "ga_per_game": round(x["ga"], 2)} for t, x in sorted(strength.items())},
         "roster": my_rows,
         "available": fa_rows,
         "pending_trades": _trades_brief(view),

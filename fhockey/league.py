@@ -39,23 +39,33 @@ def trade_status(t, outcomes):
 class Schedule:
     """NHL games per ESPN scoring period: {sp: {proTeamId: start ms}} plus team abbreviations."""
 
-    def __init__(self, games=None, abbrev=None, fetched=0):
+    def __init__(self, games=None, abbrev=None, fetched=0, opp=None, names=None):
         self.games = {int(sp): {int(t): d for t, d in g.items()} for sp, g in (games or {}).items()}
         self.abbrev = {int(k): v for k, v in (abbrev or {}).items()}
         self.fetched = fetched
+        # {sp: {proTeamId: opponent proTeamId}} and {proTeamId: nickname} ("Avalanche"), for matching standings
+        self.opp = {int(sp): {int(t): int(o) for t, o in g.items()} for sp, g in (opp or {}).items()}
+        self.names = {int(k): v for k, v in (names or {}).items()}
 
     @classmethod
     def from_espn(cls, data, fetched=0):
-        games, abbrev = {}, {}
+        games, abbrev, opp, names = {}, {}, {}, {}
         for t in (data.get("settings") or {}).get("proTeams") or []:
             abbrev[t["id"]] = t.get("abbrev") or str(t["id"])
+            names[t["id"]] = t.get("name") or ""
             for sp, gs in (t.get("proGamesByScoringPeriod") or {}).items():
                 for g in gs or []:
                     games.setdefault(int(sp), {})[t["id"]] = g["date"]
-        return cls(games, abbrev, fetched)
+                    other = g.get("awayProTeamId") if g.get("homeProTeamId") == t["id"] else g.get("homeProTeamId")
+                    if other is not None:
+                        opp.setdefault(int(sp), {})[t["id"]] = other
+        return cls(games, abbrev, fetched, opp, names)
 
     def to_json(self):
-        return {"fetched": self.fetched, "games": self.games, "abbrev": self.abbrev}
+        return {"fetched": self.fetched, "games": self.games, "abbrev": self.abbrev, "opp": self.opp, "names": self.names}
+
+    def opponent(self, sp, team):
+        return self.opp.get(int(sp), {}).get(team)
 
     def day(self, sp):
         return self.games.get(int(sp), {})
@@ -68,8 +78,9 @@ class Schedule:
     def load(cls, cfg, client, now_ms, max_age_ms=20 * 3600 * 1000):
         """Cached in the state dir and refreshed every 20 hours (the response covers the whole season)."""
         d = read_json(cfg.schedule_cache)
-        if d and d.get("season") == cfg.season and 0 <= now_ms - d.get("fetched", 0) < max_age_ms:
-            return cls(d.get("games"), d.get("abbrev"), d.get("fetched", 0))
+        # a cache from before opponents were kept is refetched
+        if d and d.get("season") == cfg.season and "opp" in d and 0 <= now_ms - d.get("fetched", 0) < max_age_ms:
+            return cls(d.get("games"), d.get("abbrev"), d.get("fetched", 0), d.get("opp"), d.get("names"))
         s = cls.from_espn(client.pro_schedule(), now_ms)
         if s.games:  # an empty answer must not stick for 20 hours: without game times nobody looks locked
             write_json(cfg.schedule_cache, dict(s.to_json(), season=cfg.season))

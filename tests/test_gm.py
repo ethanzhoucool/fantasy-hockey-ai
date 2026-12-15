@@ -1286,3 +1286,30 @@ class OwnerRuleUnitTest(unittest.TestCase):
                                     FakeView(days_left=3, games=games)), [])
         # goalie for skater: form isn't comparable
         self.assertEqual(self.fails(hot, dict(rec(3, "G", pos="G", proj=3.0, espn=3.0, avg=3.0, l15=1.0, l30=1.0), gp=60)), [])
+
+
+class OpponentTest(unittest.TestCase):
+    def view(self):
+        from fhockey.league import Schedule
+        v = FakeView(cur=10, games={10: {1: 0, 2: 0, 3: 0}}, )
+        v.schedule = Schedule({10: {1: 0, 2: 0, 3: 0}}, opp={10: {1: 2, 2: 1}})
+        v.cfg = None
+        return v
+
+    def test_weak_defenses_raise_skaters_and_strong_teams_sink_goalies(self):
+        from fhockey.config import DEFAULTS
+        g = dict(DEFAULTS["gm"])
+        strength = {1: {"pts_pct": 0.5, "gf": 3.0, "ga": 3.0}, 2: {"pts_pct": 0.8, "gf": 4.0, "ga": 2.0},
+                    3: {"pts_pct": 0.5, "gf": 3.0, "ga": 4.0}}
+        v = self.view()
+        sk = dict(rec(1, "Skater", team=1), median=2.0)
+        lg_ga = 3.0
+        self.assertAlmostEqual(gm.game_value(v, sk, 10, strength, g), 2.0 * (1 + 0.5 * (2.0 / lg_ga - 1)))
+        self.assertEqual(gm.game_value(v, sk, 10, {}, g), 2.0)  # no standings: an average opponent
+        goalie = dict(rec(2, "Goalie", pos="G", team=1), median=3.0, gp=0)
+        share = gm.start_share(v, goalie, g)
+        a, b = 0.5, 0.8
+        win = a * (1 - b) / (a * (1 - b) + b * (1 - a))
+        lg_gf = (3.0 + 4.0 + 3.0) / 3
+        self.assertAlmostEqual(gm.game_value(v, goalie, 10, strength, g), share * (3.0 + 4 * (win - a) - 2 * (4.0 - lg_gf)))
+        self.assertLess(gm.game_value(v, goalie, 10, strength, g), share * 3.0)
