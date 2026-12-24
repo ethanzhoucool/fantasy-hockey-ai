@@ -31,3 +31,7 @@ inbox/
 *.log
 
 .DS_Store
+
+# Quant engine: game data and research artifacts are rebuilt, not committed
+quant/data/
+.venv/

@@ -27,12 +27,13 @@ import traceback
 import urllib.request
 from collections import Counter
 
-from . import actions, offers
+from . import actions, offers, quant_link
 from .claude_hook import LOCKDOWN, _env as claude_env, find_claude
 from .config import REPO_ROOT
 from .espn import USER_AGENT, EspnError, scrub
 from .espn import urlopen as espn_urlopen
 from .league import LeagueView, trade_outcomes, trade_status
+from .notify import get_logger
 from .players import CAP, OUT, SLOT, SLOT_NAME, espn_proj_avg, norm, position, prep, stat
 from .state import FileLock, is_locked, load_state, save_state, write_json
 
@@ -339,8 +340,12 @@ def game_value(view, r, sp, strength, g):
     - skater: his per-game value times 1 + half of (opponent's goals against per game / league average - 1). Half,
       because shots, hits and blocks depend much less on the opponent than goals and assists do.
     - goalie: start share times (per-game value + 4 x the change in win chance + -2 x the opponent's goals for per
-      game above the league average). Win chance from points percentage by log5 against an average opponent."""
+      game above the league average). Win chance from points percentage by log5 against an average opponent.
+    When the quant tables cover the game they replace both formulas: they beat them on seasons they never saw."""
     base = r.get("median")
+    quant = view.proj.game(r["n"], r["pos"], view.abbrev(r["pro_team"]), view.schedule.date(sp, r["pro_team"]), base)
+    if quant is not None:
+        return quant
     if base is None:
         return None
     lg = _league_avg(strength)
@@ -374,6 +379,26 @@ def _matchup_score(view):
         return None
 
 
+NO_ENGINE = "not available today"
+
+
+def engine_plan(view, roster, trades, claimed, g, gs, committed=0):
+    """(what the quant engine would do today under the owner's rules, None) or (None, why not). A failure never stops the GM."""
+    try:
+        if not quant_link.ready(view.cfg):
+            return None, "not set up"
+        hist = my_history(view, gs)
+        recent = lambda box, days: {p for p, sp in box.items() if p is not None and view.cur - sp < days}
+        fresh = {r["id"] for r in roster if (view.cur - hist["added"].get(r["id"], 0)) * 24 < g["keep_new_add_hours"]
+                 and not any(r["pro_team"] in view.schedule.day(sp) for sp in range(hist["added"][r["id"]], view.cur))}
+        return quant_link.plan(view, forbid=lambda entries: forbidden_pairs(view, roster, entries, committed), protected={r["id"] for r in roster if drop_blockers(r, trades, claimed, g)}, fresh=fresh,
+                               blocked=recent(hist["dropped"], int(g["readd_block_days"]))), None
+    except Exception as e:
+        why = f"{type(e).__name__}: {scrub(str(e))[-200:]}"
+        get_logger(view.cfg).warning("quant engine gave no plan: %s", why)
+        return None, why
+
+
 def build_brief(view, state, opener=espn_urlopen):
     """Everything Opus sees about the league. Returns (brief, {"roster": ids, "free_agents": ids}).
     No chat, no DMs and no team names: other managers write those, and this run can cause moves."""
@@ -383,10 +408,12 @@ def build_brief(view, state, opener=espn_urlopen):
     limit = cfg["rules"]["weekly_add_limit"]
     this_week, next_week, labels = _weeks(view)
     roster = my_players(view)
-    extra = {int(k) for k in (state.get("watched") or {})}
-    pool = candidate_pool(view, g, extra)
     trades = budget.pending_trade_ids
     claimed = budget.claimed_drops()
+    engine, no_engine = engine_plan(view, roster, trades, claimed, g, gs, budget.committed)
+    extra = {int(k) for k in (state.get("watched") or {})}
+    extra |= {x["add"] for k in ("moves_today", "alternatives") for x in (engine or {}).get(k, ())}
+    pool = candidate_pool(view, g, extra)
 
     strength = team_strength(opener, view.schedule)
 
@@ -431,6 +458,7 @@ def build_brief(view, state, opener=espn_urlopen):
         "this_week_ends_after": labels[this_week[-1]],
         "team_strength": {view.abbrev(t): {"pts_pct": round(x["pts_pct"], 3), "gf_per_game": round(x["gf"], 2),
                                            "ga_per_game": round(x["ga"], 2)} for t, x in sorted(strength.items())},
+        "engine_plan": engine or f"{NO_ENGINE} ({no_engine}): decide from the numbers below",
         "roster": my_rows,
         "available": fa_rows,
         "pending_trades": _trades_brief(view),
@@ -604,9 +632,13 @@ def start_share(view, r, g):
 
 
 def games_left(view, r, end, g):
-    """His team's games from today to `end`, today only if it hasn't started; goalies scaled by their start share."""
-    n = sum(1 for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp)
-            and not (sp == view.cur and r["locked"]))
+    """His team's games from today to `end`, today only if it hasn't started. For goalies, expected starts: from the quant
+    tables if they have him, else the games times his start share."""
+    sps = [sp for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and r["locked"])]
+    if r["pos"] == "G" and view.proj.goalie(r["n"]) is not None:
+        starts = view.proj.goalies[norm(r["n"])]["games"]
+        return sum(starts.get(view.schedule.date(sp, r["pro_team"]), (0, 0))[0] for sp in sps)
+    n = len(sps)
     return n * start_share(view, r, g) if r["pos"] == "G" else n
 
 
@@ -653,6 +685,36 @@ def my_history(view, gs):
     return {"added": added, "dropped": dropped}
 
 
+def form_fail(view, roster, drop, add, g):
+    """Why recent form forbids the swap, or None."""
+    form = [(drop.get(k), add.get(k)) for k in ("l15", "l30")]
+    if (drop["pos"] == "G") != (add["pos"] == "G") or any(a is None or b is None or a - b < g["form_gap"] for a, b in form):
+        return None
+    gain = start_gain(view, roster, drop, add)
+    if gain >= g["form_override_starts"]:
+        return None
+    return (f"{drop['n']} is in better form (last 15 {form[0][0]:.2f} vs {form[0][1]:.2f}, last 30 {form[1][0]:.2f} vs "
+            f"{form[1][1]:.2f}) and the swap gains {gain} starts this week (needs {g['form_override_starts']})")
+
+
+def forbidden_pairs(view, roster, entries, committed):
+    """{drop id: [add ids]} that owner_rule_fails would refuse for season points or recent form, so the engine can plan
+    around them instead of proposing moves that can't happen. entries: ESPN free-agent entries."""
+    g, limit = view.cfg["gm"], view.cfg["rules"]["weekly_add_limit"]
+    end, phase = season_horizon(view)
+    adds = [r for r in (evaluate(view, x["player"], status=x.get("status")) for x in entries) if r["inj"] not in OUT]
+    left = {r["id"]: games_left(view, r, end, g) for r in roster + adds}
+    last_add = phase != "playoffs" and view.days_left_in_week() <= 1 and committed + 1 > limit - int(g["reserve_adds"])
+    most = min(0, g["max_season_loss"]) if last_add else g["max_season_loss"]  # the reserve add may lose nothing
+    out = {}
+    for d in roster:
+        for a in adds:
+            loss = [d[k] * left[d["id"]] - a[k] * left[a["id"]] for k, _ in VIEWS if d.get(k) is not None and a.get(k) is not None]
+            if (loss and max(loss) > most) or form_fail(view, roster, d, a, g):
+                out.setdefault(d["id"], []).append(a["id"])
+    return out
+
+
 def owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed):
     """The owner's standing rules that used to live only in the prompt: season-points check, reserve add, churn and
     recent form. Empty = fine."""
@@ -685,16 +747,8 @@ def owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed):
         if not played:
             fails.append(f"{drop['n']} was added {view.cur - added_at} days ago and hasn't played for us yet")
 
-    same_kind = (drop["pos"] == "G") == (add["pos"] == "G")
-    form = [(drop.get(k), add.get(k)) for k in ("l15", "l30")]
-    if same_kind and all(a is not None and b is not None for a, b in form) \
-            and all(a - b >= g["form_gap"] for a, b in form):
-        gain = start_gain(view, roster, drop, add)
-        if gain < g["form_override_starts"]:
-            fails.append(f"{drop['n']} is in better form (last 15 {form[0][0]:.2f} vs {form[0][1]:.2f}, last 30 "
-                         f"{form[1][0]:.2f} vs {form[1][1]:.2f}) and the swap gains {gain} starts this week "
-                         f"(needs {g['form_override_starts']})")
-    return fails
+    form = form_fail(view, roster, drop, add, g)
+    return fails + [form] if form else fails
 
 
 def check_move(m, view, roster, x, budget, cfg, st, ctx):
@@ -1018,6 +1072,8 @@ def _run(cfg, client, notifier, log, dry_run, reason, now_fn, runner, opener, sl
                 save_state(cfg, st)
 
     lines = report_lines(plan, res, execute)
+    if quant_link.ready(cfg) and str(brief["engine_plan"]).startswith(NO_ENGINE):
+        lines.append(f"quant engine: {brief['engine_plan']}")
     if not dry_run:
         append_log(cfg, _header(cfg, started, view.cur, reason, execute, meta), lines, plan["remember"])
     tag = " dry run" if dry_run else ""

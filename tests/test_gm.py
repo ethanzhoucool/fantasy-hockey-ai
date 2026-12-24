@@ -7,6 +7,7 @@ import subprocess
 import unittest
 from unittest import mock
 
+from fhockey.players import Projections
 from fhockey import cli, espn, gm
 from fhockey.notify import Notifier, get_logger
 from fhockey.state import FileLock, load_state, save_state
@@ -1207,7 +1208,11 @@ class FakeView:
         from fhockey.league import Schedule
         self.cur, self.mp, self.team_id, self._left, self._txs = cur, mp, 4, days_left, list(txs)
         self.schedule = Schedule(games if games is not None else {sp: {1: 0, 2: 0} for sp in range(1, 190)})
+        self.proj = Projections()
         self.settings = {"matchupPeriods": mps or {**{str(i): [i] for i in range(1, 24)}, "24": [24, 25], "25": [26, 27]}}
+
+    def abbrev(self, team):
+        return {1: "ONE", 2: "TWO"}.get(team, "?")
 
     def days_left_in_week(self):
         return self._left
@@ -1249,6 +1254,13 @@ class OwnerRuleUnitTest(unittest.TestCase):
         backup = dict(rec(2, "Backup", pos="G"), gp=20)  # 20 of his team's 99 games
         self.assertAlmostEqual(gm.games_left(view, backup, 109, self.cfg["gm"]), 10 * (20 + 6) / (99 + 10))
 
+    def test_goalie_starts_come_from_the_quant_tables_when_they_have_him(self):
+        day = 1798426800000  # Dec 27 in the NHL's Eastern time
+        view = FakeView(cur=100, games={100: {1: day}, 101: {1: day + 24 * HOUR}, 102: {1: day + 48 * HOUR}})
+        view.proj = Projections(goalies={"goalie": {"mu": 1.7, "games": {"2026-12-27": [0.7, 2.0], "2026-12-28": [0.2, 1.0]}}})
+        self.assertAlmostEqual(gm.games_left(view, rec(1, "Goalie", pos="G"), 102, self.cfg["gm"]), 0.9)
+        self.assertEqual(view.proj.goalie("Goalie"), 1.7)
+
     def test_reserve_add_is_kept_until_the_last_day(self):
         drop, add = rec(1, "A"), rec(2, "B")
         self.assertIn("keeps 1 add in reserve: 6/7 used", self.fails(drop, add, committed=6))
@@ -1287,6 +1299,29 @@ class OwnerRuleUnitTest(unittest.TestCase):
         # goalie for skater: form isn't comparable
         self.assertEqual(self.fails(hot, dict(rec(3, "G", pos="G", proj=3.0, espn=3.0, avg=3.0, l15=1.0, l30=1.0), gp=60)), [])
 
+    def test_the_engine_is_told_exactly_which_swaps_these_rules_refuse(self):
+        roster = [rec(1, "Hot", l15=2.4, l30=2.2), rec(2, "Low", proj=1.2, espn=1.2, avg=1.2)]
+        adds = [rec(3, "Cold", l15=1.6, l30=1.7), rec(4, "Worse", proj=1.0, avg=1.0), rec(5, "Better", proj=1.8, espn=1.8, avg=1.8),
+                dict(rec(6, "Goalie", pos="G"), gp=60)]
+        for days_left, committed in ((4, 0), (1, 6)):
+            view = FakeView(days_left=days_left)
+            view.cfg = self.cfg
+            with mock.patch.object(gm, "evaluate", lambda v, p, **kw: p):
+                no = gm.forbidden_pairs(view, roster, [{"player": a} for a in adds], committed)
+            got = {(d, a) for d, xs in no.items() for a in xs}
+            want = {(d["id"], a["id"]) for d in roster for a in adds
+                    if self.fails(d, a, view=view, committed=committed, roster=roster)}
+            self.assertEqual(got, want)
+            self.assertTrue(got)
+
+    def test_a_broken_engine_never_stops_the_gm(self):
+        cfg = Env()
+        self.addCleanup(cfg.close)
+        view = mock.Mock(cfg=cfg.cfg)
+        with mock.patch.object(gm.quant_link, "ready", lambda c: True), \
+                mock.patch.object(gm, "my_history", side_effect=AttributeError("odd ESPN field")):
+            self.assertEqual(gm.engine_plan(view, [], set(), set(), {}, {}), (None, "AttributeError: odd ESPN field"))
+
 
 class OpponentTest(unittest.TestCase):
     def view(self):
@@ -1313,3 +1348,18 @@ class OpponentTest(unittest.TestCase):
         lg_gf = (3.0 + 4.0 + 3.0) / 3
         self.assertAlmostEqual(gm.game_value(v, goalie, 10, strength, g), share * (3.0 + 4 * (win - a) - 2 * (4.0 - lg_gf)))
         self.assertLess(gm.game_value(v, goalie, 10, strength, g), share * 3.0)
+
+    def test_quant_tables_replace_the_formulas_on_the_dates_they_cover(self):
+        v = self.view()
+        late = 1798426800000  # 2026-12-28 03:00 UTC: still Dec 27 in the NHL's Eastern time
+        v.schedule.games = {10: {1: late, 2: late}, 11: {1: late + 48 * 3600 * 1000}}
+        self.assertEqual(v.schedule.date(10, 1), "2026-12-27")
+        self.assertIsNone(v.schedule.date(12, 1))
+        v.proj = Projections(mult={"F": {"ONE": {"2026-12-27": 1.1}}},
+                             goalies={"goalie": {"mu": 2.0, "games": {"2026-12-27": [0.75, 2.0]}}})
+        g = {"goalie_start_share": 0.6}
+        self.assertAlmostEqual(gm.game_value(v, dict(rec(1, "Skater", team=1), median=2.0), 10, {}, g), 2.2)
+        self.assertAlmostEqual(gm.game_value(v, dict(rec(2, "Goalie", pos="G", team=1), median=3.0), 10, {}, g), 1.5)
+        self.assertEqual(gm.game_value(v, dict(rec(1, "Skater", team=1), median=2.0), 11, {}, g), 2.0)
+        v.proj.avail = {"F": {"skater": {"2026-12-27": 0.5}}}  # hurt: his chance to play counts
+        self.assertAlmostEqual(gm.game_value(v, dict(rec(1, "Skater", team=1), median=2.0), 10, {}, g), 1.1)

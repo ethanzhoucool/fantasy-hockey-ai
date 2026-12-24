@@ -27,7 +27,8 @@ DEFAULTS = {
     "poll_interval_seconds": 120,
     "lineup_lead_minutes": 30,
     "morning_hour": 9,  # local hour for the daily pickup + stream pass
-    "refresh_projections": True,  # run model/project.py once a day (needs model/data, see README)
+    "refresh_projections": True,  # once a day: quant/refresh.py if it is set up, else model/project.py (see README)
+    "quant_python": "",  # Python with quant/'s packages; default <repo>/.venv/bin/python
     "proj_file": "",  # default <repo>/model/proj.json, falling back to proj.js
     "model_data_dir": "",  # NHL stats for model/project.py; default <repo>/model/data
     "trades_dir": "",  # where `snapshot` writes league_<date>.txt; default <repo>/trades
@@ -231,6 +232,10 @@ class Config:
     @property
     def proj_path(self):
         return Path(self["proj_file"]).expanduser() if self["proj_file"] else REPO_ROOT / "model" / "proj.json"
+
+    @property
+    def quant_python(self):
+        return Path(self["quant_python"]).expanduser() if self["quant_python"] else REPO_ROOT / ".venv" / "bin" / "python"
 
     @property
     def model_data_dir(self):

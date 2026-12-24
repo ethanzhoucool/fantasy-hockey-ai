@@ -1,11 +1,15 @@
 """One run's view of the league: status, Ethan's roster, transactions, schedule and the add budget.
 Every ESPN read goes through here so a run fetches each thing at most once."""
+import datetime as dt
+from zoneinfo import ZoneInfo
+
 from .pickups import Budget
 from .players import Projections, prep
 from .state import read_json, write_json
 
 TERMINAL_TRADE = {"CANCELED", "CANCELLED", "DECLINED", "REJECTED", "VETOED", "EXECUTED", "FAILED", "EXPIRED"}
 DAY_MS = 86_400_000
+NHL_TZ = ZoneInfo("America/New_York")  # the NHL dates its games in Eastern time
 # ESPN never updates a proposal's own record: it stays PENDING. Each answer is a new record whose
 # relatedTransactionId points at the proposal. Ranked so the final outcome wins: a decline also writes a
 # CANCELED record, and an accepted trade that falls through later gets one too.
@@ -66,6 +70,11 @@ class Schedule:
 
     def opponent(self, sp, team):
         return self.opp.get(int(sp), {}).get(team)
+
+    def date(self, sp, team):
+        """The NHL's (US Eastern) date of this team's game in a scoring period, or None."""
+        ms = self.day(sp).get(team)
+        return dt.datetime.fromtimestamp(ms / 1000, NHL_TZ).date().isoformat() if ms else None
 
     def day(self, sp):
         return self.games.get(int(sp), {})

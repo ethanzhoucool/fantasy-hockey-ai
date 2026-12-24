@@ -3,8 +3,10 @@ import io
 import json
 import subprocess
 import unittest
+from unittest import mock
 
-from fhockey import claude_hook
+from fhockey import claude_hook, quant_link, watch
+from fhockey.players import Projections
 from fhockey.notify import Notifier, get_logger
 from fhockey.state import FileLock, load_state
 from fhockey.watch import Watcher, diff_offers, find_drops, find_messages, find_offers, update_watched
@@ -186,6 +188,45 @@ class WatchRunTest(unittest.TestCase):
         self.assertTrue(cmd[-1].endswith("model/project.py"))
         self.assertEqual(kw["env"]["FHOCKEY_MODEL_DATA"], str(data))
         self.assertEqual(kw["env"]["FHOCKEY_PROJ_DIR"], str(FIX))
+
+    def test_projection_refresh_retries_then_says_the_numbers_are_old(self):
+        self.env.cfg.data["refresh_projections"] = True
+        calls = []
+
+        def runner(cmd, **kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="no games came back\n")
+
+        with mock.patch.object(watch, "refresh_projections", lambda cfg, r, v: (runner([]).returncode == 0, "no games")):
+            for i in range(5):  # tries at 0 h, 1 h and 2 h; the runs in between and after do nothing
+                _, sent, _ = run_watch(self.env, NOW + i * 30 * MIN)
+                said = [m for k, m, *_ in sent if k == "model"]
+                self.assertEqual(len(said), 1 if i == 4 else 0, i)
+            _, sent, _ = run_watch(self.env, NOW + 5 * 30 * MIN)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("using values from", said[0])
+
+    def test_projection_refresh_prefers_the_quant_engine(self):
+        cfg, seen, py = self.env.cfg, [], self.env.root / "python"
+        cfg.data["quant_python"] = str(py)
+        run = lambda cmd, **kw: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="800 skaters\n", stderr="")
+        with mock.patch.object(quant_link, "ready", lambda c: True):
+            self.assertEqual(watch.refresh_projections(cfg, run), (True, "800 skaters"))
+        self.assertEqual(seen[0], [str(py), "-W", "ignore", "-m", "quant.refresh", str(cfg.proj_path)])
+
+    def test_no_error_in_the_projection_refresh_escapes(self):
+        cfg = self.env.cfg
+        bad = mock.Mock(side_effect=UnicodeDecodeError("utf-8", b"x", 0, 1, "bad"))
+        with mock.patch.object(quant_link, "ready", lambda c: True), \
+                mock.patch.object(quant_link, "write_snapshot", side_effect=AttributeError("odd ESPN field")):
+            self.assertEqual(watch.refresh_projections(cfg, bad, view=object()), (False, "UnicodeDecodeError"))
+
+    def test_a_broken_projections_file_reads_as_none(self):
+        f = self.env.root / "p" / "proj.json"
+        f.parent.mkdir()
+        for text in (b"", b"null", b"[]", b'{"proj": {"a": 1.0', b"\xff\xfe\x00", b'{"proj": null}'):
+            f.write_bytes(text)
+            self.assertEqual(len(Projections.load(f)), 0, text)
 
     def test_auth_error_notifies_once(self):
         self.env.espn.fail = (401, b'{"messages":["not authorized"]}')

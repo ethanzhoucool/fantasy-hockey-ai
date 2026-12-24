@@ -23,7 +23,7 @@ Python 3.9+ standard library only. No pip installs. macOS for the launchd agent 
 | Injury status changes on your roster | Notification, lineup re-run. |
 | A trade offer arrives, or your own offer changes status | Notification + an inbox event (and optionally Claude). |
 | A new chat message (DM or league chat) | Notification + an inbox event (and optionally Claude). |
-| Once a day | Refreshes the projection model (`model/project.py`) if the model data is present. |
+| Once a day | Downloads finished NHL games and reruns the forecasts (`quant/refresh.py`), or `model/project.py` if quant isn't set up. |
 
 Everything that writes to ESPN is **off by default** (`auto_execute: false`): the service logs and notifies
 what it *would* do. Turn writes on only after a few days of dry runs look right.
@@ -293,6 +293,23 @@ claims**, which were never confirmed to succeed anywhere.
 python.org builds of Python ship without CA certificates; the client falls back to `/etc/ssl/cert.pem` on macOS.
 
 Run `status`, `lineup --dry-run`, `pickups --dry-run` and `watch --once` against your league before turning on writes.
+
+## The quant engine
+
+`quant/` forecasts every player's games to the end of the season (chance to play, opponent, home ice, back-to-backs, goalie
+starts), simulates the rest of the league's season, and plans adds and drops from it. It needs its own Python:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r quant/requirements.txt
+.venv/bin/python -m quant.fetch_games 20212022 20222023 20232024 20242025 20252026   # about 6,500 games
+.venv/bin/python -m quant.fetch_games                                                # this season so far
+.venv/bin/python -m quant.run fit                                                    # fits the three models
+.venv/bin/python -m quant.sim fit                                                    # fits the simulator
+```
+
+After that the service refreshes it every morning and puts its plan in the GM's brief. Without it, everything falls back to
+`model/project.py`. Tests: `.venv/bin/python -m quant.tests_decide` (and `_sim`, `_skaters`, `_goalies`, `_avail`).
+How each piece was tested, and what didn't help, is in [quant/DESIGN.md](quant/DESIGN.md).
 
 ## Rebuilding the model data
 

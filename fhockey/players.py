@@ -55,10 +55,14 @@ def espn_proj_avg(p, season):
 class Projections:
     """Rest-of-season pts/g by normalized name, written daily by model/project.py (proj.json or proj.js)."""
 
-    def __init__(self, values=None, sd=0.27, date=None, source=None, by_pos=None):
+    def __init__(self, values=None, sd=0.27, date=None, source=None, by_pos=None, mult=None, goalies=None, avail=None):
         self.values = dict(values or {})
         # {"F": {name: v}, "D": {name: v}}: two players can share a name (Elias Pettersson, forward and defenseman)
         self.by_pos = by_pos or {}
+        # quant/refresh.py only: {"F"|"D": {team: {date: multiple}}} and {goalie: {"games": {date: [P(start), points]}}}
+        self.mult = mult or {}
+        self.goalies = goalies or {}
+        self.avail = avail or {}  # {"F"|"D": {name: {date: chance to play}}} for the next three weeks
         self.sd = sd
         self.date = date
         self.source = source
@@ -76,6 +80,20 @@ class Projections:
                 return None  # the name belongs to a player at the other position
         return self.values.get(k)
 
+    def game(self, name, pos, team, date, base):
+        """Expected points in his team's game on this NHL date from the quant tables, or None if they don't cover it.
+        base: his average points a game (skaters only)."""
+        if pos == "G":
+            x = ((self.goalies.get(norm(name)) or {}).get("games") or {}).get(date)
+            return x[0] * x[1] if x else None
+        m = ((self.mult.get(pos) or {}).get(team) or {}).get(date)
+        plays = ((self.avail.get(pos) or {}).get(norm(name)) or {}).get(date, 1.0)
+        return base * m * plays if m is not None and base is not None else None
+
+    def goalie(self, name):
+        """A goalie's expected points a start from the quant tables, or None."""
+        return (self.goalies.get(norm(name)) or {}).get("mu")
+
     @classmethod
     def load(cls, path):
         path = Path(path)
@@ -87,10 +105,15 @@ class Projections:
         for f in tries:
             if not f.exists():
                 continue
-            text = f.read_text()
+            text = f.read_text(errors="replace")
             if f.suffix == ".json":
-                d = json.loads(text)
-                return cls(d.get("proj", {}), d.get("sd", 0.27), d.get("date"), str(f), d.get("by_pos"))
+                try:
+                    d = json.loads(text)
+                    d["proj"].items()
+                except (ValueError, KeyError, TypeError, AttributeError):  # a broken file mustn't stop the service: it is rewritten daily
+                    continue
+                return cls(d.get("proj", {}), d.get("sd", 0.27), d.get("date"), str(f), d.get("by_pos"), d.get("mult"),
+                           d.get("goalies"), d.get("avail"))
             m = re.search(r"__PROJ\s*=\s*(\{.*?\});", text, re.S)
             sd = re.search(r"__PROJ_SD\s*=\s*([0-9.]+)", text)
             dt = re.search(r"__PROJ_DATE\s*=\s*'([^']*)'", text)
@@ -110,10 +133,9 @@ def model_value(p, proj, season, overrides=None):
     gp = _gp_raw(cur)
     if overrides and name in overrides and gp < OVERRIDE_MAX_GP:
         return overrides[name]
-    if position(p) != "G":
-        v = proj.get(name, position(p))
-        if v is not None:
-            return v
+    v = proj.get(name, position(p)) if position(p) != "G" else proj.goalie(name)
+    if v is not None:
+        return v
     last_gp = _gp_raw(last)
     if last_gp >= 20:
         base = last["appliedAverage"]

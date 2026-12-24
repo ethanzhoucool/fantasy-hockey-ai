@@ -23,9 +23,11 @@ import traceback
 from . import actions
 from . import claude_hook
 from . import gm
+from . import quant_link
 from .config import REPO_ROOT
 from .espn import AuthError, EspnError, scrub
 from .league import TERMINAL_TRADE, LeagueView, trade_outcomes, trade_status
+from .notify import get_logger
 from .players import OUT, INJ_SHORT, STARTING, Projections, position
 from .state import FileLock, load_state, save_state
 
@@ -183,19 +185,43 @@ def _fmt_time(ms, tz):
     return dt.datetime.fromtimestamp(ms / 1000, tz).strftime("%a %H:%M") if ms else "?"
 
 
-def refresh_projections(cfg, runner=subprocess.run):
-    """Run model/project.py (pulls this season's NHL stats, rewrites proj.json). Needs the model data dir."""
+def refresh_projections(cfg, runner=subprocess.run, view=None):
+    """Rewrite proj.json from this season's games: quant/refresh.py when its Python and fitted models are there, else
+    model/project.py, whose NHL stats endpoint stopped answering on Dec 17 2026."""
+    if quant_link.ready(cfg):
+        try:
+            if view is not None:
+                quant_link.write_snapshot(view)
+        except Exception as e:  # yesterday's league still gives good projections
+            get_logger(cfg).info("league snapshot failed: %s", type(e).__name__)
+        return _run_model(runner, [str(cfg.quant_python), "-W", "ignore", "-m", "quant.refresh", str(cfg.proj_path)],
+                          dict(os.environ))
     script = REPO_ROOT / "model" / "project.py"
     if not (cfg.model_data_dir / "model.json").exists():
         return False, f"{cfg.model_data_dir}/model.json missing (see README: rebuilding the model data)"
     env = dict(os.environ, FHOCKEY_MODEL_DATA=str(cfg.model_data_dir), FHOCKEY_PROJ_DIR=str(cfg.proj_path.parent))
+    return _run_model(runner, [sys.executable, "-I", str(script)], env)
+
+
+def _run_model(runner, cmd, env):
     try:
-        r = runner([sys.executable, "-I", str(script)], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=900,
-                   env=env)
-    except (OSError, subprocess.SubprocessError) as e:
+        r = runner(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=900, env=env)
+    except Exception as e:  # nothing here may stop the lineup
         return False, type(e).__name__
     tail = ((r.stdout or "") + (r.stderr or "")).strip().splitlines()[-1:] or [""]
     return r.returncode == 0, tail[0][:200]
+
+
+PROJ_LEAD = 45 * 60 * 1000  # it can take minutes: never start it this close to the day's first game, before the lineup is saved
+PROJ_TRIES = 3  # projection refreshes a day before giving up and saying so
+
+
+def projection_age(proj, today):
+    """Days since the projections were made, or None if they carry no date."""
+    try:
+        return (today - dt.date.fromisoformat(proj.date)).days
+    except (TypeError, ValueError):
+        return None
 
 
 class Watcher:
@@ -379,13 +405,20 @@ class Watcher:
 
         # 4. daily projection refresh (before any decision that uses them)
         if cfg["refresh_projections"] and st.get("proj_refreshed") != local.date().isoformat() \
-                and local.hour >= max(0, cfg["morning_hour"] - 1):
-            st["proj_refreshed"] = local.date().isoformat()
-            ok, msg = refresh_projections(cfg, self.runner)
+                and local.hour >= max(0, cfg["morning_hour"] - 1) and now >= st.get("proj_retry_at", 0) \
+                and not 0 < (view.schedule.first_game(view.cur) or 0) - now < PROJ_LEAD:
+            ok, msg = refresh_projections(cfg, self.runner, view)
             self.log.info("projections refresh: %s %s", "ok" if ok else "FAILED", msg)
-            if not ok:
-                self.note("model", f"projection refresh failed, using old values: {msg}", priority="low")
             view.proj = Projections.load(cfg.proj_path)
+            tries = 0 if ok else st.get("proj_failures", 0) + 1
+            if ok or tries >= PROJ_TRIES:
+                st["proj_refreshed"], st["proj_failures"] = local.date().isoformat(), 0
+            else:  # the NHL site has short outages: try again in an hour before giving up for the day
+                st["proj_failures"], st["proj_retry_at"] = tries, now + 3600 * 1000
+            if tries >= PROJ_TRIES:
+                old = projection_age(view.proj, local.date())
+                self.note("model", f"projection refresh failed, using values from {view.proj.date or 'an unknown date'}: "
+                                   f"{msg}", priority="low" if old is not None and old < 2 else "default")
 
         # 5a. moves approved ahead of time (config "planned_moves")
         roster_changed = False

@@ -19,15 +19,14 @@ keeps the lineup optimal every day, so your job is who is on the roster.
 
 Each player in the brief has three values, in fantasy points per game:
 
-- `model`: our rest-of-season ridge model for skaters. It has a strong age penalty past 31. For goalies it is
-  only a blend of this and last season.
+- `model`: our rest-of-season model for skaters. For goalies it is their expected points per start.
 - `espn_proj`: ESPN's projection.
 - `season_avg` with `gp`: what he has actually done. Small samples lie.
 
 Opponents matter. Each game in `games_this_week` and `games_next_week` names the opponent, and `team_strength`
 gives every NHL team's points percentage and goals for and against per game. `value_this_week_vs_opponents` (and
-next week's) adds up a player's expected points over those games. For a skater, each game is scaled by how many goals
-the opponent allows. For a goalie, each game uses his start share, his win chance against that opponent (a win is 4)
+next week's) adds up a player's expected points over those games. For a skater, each game is scaled by how much
+the opponent allows, home ice and back-to-backs. For a goalie, each game uses his start share, his win chance against that opponent (a win is 4)
 and the opponent's scoring (each goal against is -2). A goalie facing a top team can be worth about zero that night.
 These totals don't know which days have open slots: check `days`.
 
@@ -35,6 +34,29 @@ These totals don't know which days have open slots: check `days`.
 only edge has been wrong before: one defenseman the model had at 2.02 was projected at 2.31 by ESPN and was actually
 scoring 2.36. Check `news` and `last_news` for role changes, injuries and line moves. Anything you rely on must be
 dated within the last 7 days; say how old it is.
+
+## The engine's plan
+
+`engine_plan` in the brief comes from the quant engine. It forecasts every player's games to April (chance to play, opponent,
+home ice, back-to-backs, a goalie's chance to start), fills the best lineup each day, and picks the swaps worth the most
+over this week, the season and the playoffs. `points_week` and `points_season` count only games that make our lineup.
+`d_title_if_held` is the change in our chance to win the league if we kept the player all season, which we rarely do;
+`d_title_as_planned` lets the spot turn over again. `gain_shrunk` is the gain after correcting for having searched
+hundreds of players, in points weighted by how much each week matters; `bar` is what a move must beat. The `d_title` numbers
+are fractions: 0.014 is 1.4 percentage points. `alternatives` are either/or, not a list to work through, and only those with
+`clears: true` are worth making.
+
+- **Start from `moves_today`.** Make those moves unless news from the last 7 days says the engine is wrong about a
+  player: a new injury, a lost line or power-play spot, a goalie not starting. Say what you found.
+- Don't overrule it for a hot or cold streak. On past seasons a 15-day streak predicted almost nothing beyond a player's
+  season numbers. More ice time or a power-play promotion does carry information.
+- When neither player has a game before tomorrow's run and the drop is day-to-day, waiting for his status costs nothing
+  unless the add is likely to be taken first.
+- `ir_stash` names a hurt player who could go to the empty IR slot instead of being dropped, and `open_spots` counts empty
+  roster spots. It also names a healthy player still sitting in the IR slot, which may make ESPN refuse adds. You can only swap, so the plan never uses either: tell the owner in `note_for_ethan`.
+- If you want a move it doesn't list, it needs news the engine can't see.
+- `week_plan` is where the rest of the week is heading. Only today's moves are for now; it is redone every day.
+- If it isn't available, use the rest of this playbook.
 
 ## What an add is worth
 
