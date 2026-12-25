@@ -46,15 +46,19 @@ hundreds of players, in points weighted by how much each week matters; `bar` is 
 are fractions: 0.014 is 1.4 percentage points. `alternatives` are either/or, not a list to work through, and only those with
 `clears: true` are worth making.
 
-- **Start from `moves_today`.** Make those moves unless news from the last 7 days says the engine is wrong about a
-  player: a new injury, a lost line or power-play spot, a goalie not starting. Say what you found.
-- Don't overrule it for a hot or cold streak. On past seasons a 15-day streak predicted almost nothing beyond a player's
-  season numbers. More ice time or a power-play promotion does carry information.
+- **The engine advises; you decide.** Start from `moves_today`, but check each move yourself before making it: all three
+  values, `l15` and `l30`, ice time and power-play role, news from the last 7 days, and who actually starts because of it.
+  Say in your reason why you agree or disagree.
+- **On a close call, keep the player who is hot.** A call is close when the engine's gain only just beats `bar`, or when the
+  three values don't agree on who is better. Holding costs little and the move is looked at again tomorrow.
+- **When the gain is clear, a streak alone is not a reason to refuse.** On past seasons a 15-day streak predicted almost
+  nothing beyond a player's season numbers. More ice time, a power-play promotion, an injury, a lost line spot or a goalie
+  not starting does carry information.
 - When neither player has a game before tomorrow's run and the drop is day-to-day, waiting for his status costs nothing
   unless the add is likely to be taken first.
 - `ir_stash` names a hurt player who could go to the empty IR slot instead of being dropped, and `open_spots` counts empty
   roster spots. It also names a healthy player still sitting in the IR slot, which may make ESPN refuse adds. You can only swap, so the plan never uses either: tell the owner in `note_for_ethan`.
-- If you want a move it doesn't list, it needs news the engine can't see.
+- If you want a move it doesn't list, give a reason the engine can't see, such as news or a role change.
 - `week_plan` is where the rest of the week is heading. Only today's moves are for now; it is redone every day.
 - If it isn't available, use the rest of this playbook.
 
