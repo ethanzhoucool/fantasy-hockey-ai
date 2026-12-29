@@ -60,9 +60,10 @@ def league_rows(view, x, done, offers):
     row = lambda team, p, status="ONTEAM": tools.snapshot_row(team, p, status, season)
     mine = {e["playerPoolEntry"]["player"]["id"]: e["playerPoolEntry"]["player"] for e in view.roster_entries}
     # ESPN's roster can lag, so this run's moves count as done. A claim isn't done until it wins in waiver order.
+    for d in done:
+        if d["kind"] != "WAIVER":
+            mine.pop(d["drop_id"], None)
     made = [d for d in done if d["kind"] == "FREEAGENT"]
-    for d in made:
-        mine.pop(d["drop_id"], None)
     in_offers = {pid for o in offers for pid in o["give"] + o["get"] + o["drop"]}
     need = sorted((in_offers | {d["add_id"] for d in made}) - set(mine))
     found = {y["id"]: y["player"] for y in client.players_by_id(need, cur).get("players") or [] if y.get("player")}

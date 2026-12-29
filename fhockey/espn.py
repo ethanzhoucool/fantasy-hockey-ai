@@ -325,7 +325,15 @@ class EspnClient:
     def set_lineup(self, items, scoring_period, current_period):
         return self._post(lineup_payload(self.team_id, self.auth.member_id, scoring_period, current_period, items))
 
+    def roster_move(self, items, drop_id, scoring_period):
+        """Lineup items (IR moves included) and, if drop_id, a drop, in one request: ESPN does all of it or none."""
+        payload = lineup_payload(self.team_id, self.auth.member_id, scoring_period, scoring_period, list(items))
+        if drop_id is not None:
+            payload["items"].append({"playerId": int(drop_id), "type": "DROP", "fromTeamId": self.team_id})
+        return self._post(payload)
+
     def add_free_agent(self, add_id, drop_id, scoring_period):
+        """drop_id None fills an open roster spot."""
         return self._post(add_drop_payload("FREEAGENT", self.team_id, self.auth.member_id, scoring_period, add_id, drop_id))
 
     def claim_waiver(self, add_id, drop_id, scoring_period):
@@ -365,8 +373,6 @@ def add_drop_payload(kind, team_id, member_id, scoring_period, add_id, drop_id):
         "memberId": member_id,
         "scoringPeriodId": scoring_period,
         "executionType": "EXECUTE",
-        "items": [
-            {"playerId": int(add_id), "type": "ADD", "toTeamId": team_id},
-            {"playerId": int(drop_id), "type": "DROP", "fromTeamId": team_id},
-        ],
+        "items": [{"playerId": int(add_id), "type": "ADD", "toTeamId": team_id}]
+        + ([] if drop_id is None else [{"playerId": int(drop_id), "type": "DROP", "fromTeamId": team_id}]),
     }

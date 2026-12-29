@@ -56,11 +56,26 @@ are fractions: 0.014 is 1.4 percentage points. `alternatives` are either/or, not
   not starting does carry information.
 - When neither player has a game before tomorrow's run and the drop is day-to-day, waiting for his status costs nothing
   unless the add is likely to be taken first.
-- `ir_stash` names a hurt player who could go to the empty IR slot instead of being dropped, and `open_spots` counts empty
-  roster spots. It also names a healthy player still sitting in the IR slot, which may make ESPN refuse adds. You can only swap, so the plan never uses either: tell the owner in `note_for_ethan`.
+- `ir_stash` names a hurt player who should go to the empty IR slot, or a healthy one still sitting in it. When it names a
+  hurt player, the plan already counts him as moved: the first add "for an open spot" is the one that goes with him.
 - If you want a move it doesn't list, give a reason the engine can't see, such as news or a role change.
 - `week_plan` is where the rest of the week is heading. Only today's moves are for now; it is redone every day.
 - If it isn't available, use the rest of this playbook.
+
+## The IR slot
+
+`ir` in the brief shows whether the slot is free, open roster spots, who can go in and who is ready to come out. You make
+these moves yourself.
+
+- **A good player is OUT and the slot is free:** `to_ir` + `add` in one move. He is kept, nobody is dropped, and it costs one
+  add. Don't drop a hurt player worth keeping while the slot is free. If he is only out a game or two, check that the add is
+  worth it: when he's back, somebody has to go.
+- **Check how long he's out.** The slot holds one player. Save it for the best player who will miss the most time.
+- **He is healthy again:** check in the news that he is really playing, since ESPN's label can be wrong. Then bring him back the same day, before his game starts. With an open spot use `from_ir` alone.
+  Otherwise `from_ir` + `drop`, and drop the player worth least for the rest of the season, often the one added when he got
+  hurt. It costs no add. Do this before any add: ESPN may refuse adds while a healthy player sits in the slot.
+- **Someone else is hurt when he comes back:** `from_ir` + `to_ir` trades their places and nobody is dropped.
+- A day-to-day player can't go in. If nobody can be dropped to make room, say so in `note_for_ethan`.
 
 ## What an add is worth
 
@@ -96,6 +111,10 @@ A move that breaks one is rejected and reported, and the rest of the plan still 
 - After the move the roster still has at least 9 F, 5 D and 2 G outside the IR slot. A pending claim's drop counts
   and its add doesn't, since it can lose in waiver order.
 - The weekly add limit, including pending claims, and the per-run and per-day move limits in `limits`.
+- An add without a drop needs an open roster spot, or a `to_ir` in the same move that opens one. It can't be a waiver claim.
+- Only a player who is OUT or on injured reserve goes to the IR slot, and only one who isn't comes back. Neither moves once
+  his game has started. A player who comes back needs an open spot or a drop, and the drop follows the same rules as any
+  other, the season-points one included. IR moves alone don't use an add or count toward the move limits.
 - Ids and names must match, so a typo can't drop the wrong player.
 - The plan is for today: if the scoring day rolls over before a move runs, it is rejected.
 - Players who are OUT don't count toward the 9 F / 5 D / 2 G minimum.

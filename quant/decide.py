@@ -417,7 +417,7 @@ def stash(league, forecast, team):
 
 
 def healthy_on_ir(league, team):
-    """ESPN may refuse adds while a healthy player sits in the IR slot. Only the owner can activate him."""
+    """ESPN may refuse adds while a healthy player sits in the IR slot. The GM decides who makes room for him."""
     R = next(r for k, r in league["rosters"].items() if str(k) == str(team))
     return [{"type": "ir_return", "player": str(p["id"]), "player_n": p["name"], "inj": p["inj"], "why": f"{p['name']} is {p['inj'] or 'ACTIVE'} but sits in the IR slot: "
              "activate him (and drop someone if the roster is full), or ESPN may refuse adds"} for p in R if p["slot"] == 8 and p["inj"] not in LEFT_OUT]
@@ -534,8 +534,8 @@ def _why(x, s):
 
 def daily(forecast, league, state=None, n=2000, top=10, width=20, branch=12):
     """The morning run: today's moves, the plan for the rest of the week and the best single swaps. Plain types only.
-    state["fill"] False: only swaps, on the roster as it stands. The live service can't move a player to IR or add without a drop,
-    so it is told about an empty IR slot or open spot but never plans on one."""
+    A player who is out goes to an empty IR slot first, and the open spot that leaves is filled without a drop.
+    state["fill"] False: only swaps, on the roster as it stands."""
     from quant.sim import Sim
     t = time.time(); league = {**league, "schedSettings": {"matchupPeriodCount": _reg(league)}}; state = dict(state or {})
     moved, ir = stash(league, forecast, state.get("team", league["teamId"])); ir += healthy_on_ir(league, state.get("team", league["teamId"])); league = moved if state.get("fill", True) else league; forecast, locked = with_locked(forecast, league); state["locked"] = locked
@@ -560,7 +560,7 @@ def daily(forecast, league, state=None, n=2000, top=10, width=20, branch=12):
 def main():
     """league_live.json -> run.build -> decision.json"""
     from quant.run import build
-    lg = json.load(open(f"{panel.DATA}/league_live.json")); t = time.time(); fc = build(lg); r = daily(fc, lg, {k: lg[k] for k in ("blocked", "fresh", "protected", "forbidden") if k in lg} | {"fill": False}); r["ts"] = lg.get("ts"); r.update(panel.freshness(fc["date"])); r["seconds_total"] = round(time.time() - t, 1)
+    lg = json.load(open(f"{panel.DATA}/league_live.json")); t = time.time(); fc = build(lg); r = daily(fc, lg, {k: lg[k] for k in ("blocked", "fresh", "protected", "forbidden") if k in lg}); r["ts"] = lg.get("ts"); r.update(panel.freshness(fc["date"])); r["seconds_total"] = round(time.time() - t, 1)
     f = f"{panel.DATA}/out/decision.json"; json.dump(r, open(f + ".tmp", "w"), indent=1); os.replace(f + ".tmp", f)
     print("\n".join([x["why"] for x in r["ir"]] + ([x["why"] for x in r["moves"]] or [f"no move today (waiting costs {r['cost_of_waiting']:.2f} points)"]) + [f"plan {x['date']}: {x['add_n']} for {x['drop_n']}" for x in r["week_plan"] if x["date"] != r["date"]]))
 

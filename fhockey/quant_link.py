@@ -90,9 +90,11 @@ def plan(view, runner=subprocess.run, timeout=600, **limits):
 
     def row(x):
         y = {k: round(x[k], 3) if isinstance(x[k], float) else x[k] for k in MOVE_KEYS if k in x}
+        if not x.get("drop"):
+            y["drop_n"] = "an open spot"
         return dict(y, add=int(x["add"]), drop=int(x["drop"]) if x.get("drop") else None)
     return {"moves_today": [row(x) for x in d["moves"]], "bar": d["threshold"],
-            "week_plan": [f"{x['date']}: {x['add_n']} for {x['drop_n'] or 'an open spot'}" for x in d["week_plan"]],
+            "week_plan": [f"{x['date']}: {x['add_n']} for {'an open spot' if x.get('drop', 0) is None else x['drop_n']}" for x in d["week_plan"]],
             "open_spots": d.get("open_spots", 0), "game_data_through": d.get("through"),
             "ir_stash": [x.get("why") or x.get("player_n") for x in d.get("ir") or []],
             "alternatives": [row(x) for x in d["alternatives"][:6]]}
