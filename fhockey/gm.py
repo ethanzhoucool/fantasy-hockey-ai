@@ -123,10 +123,16 @@ def evaluate(view, player, slot=None, status=None, waiver_date=None):
     l15 = (stat(player, season, 0, 2) or {}).get("appliedAverage")
     l30 = (stat(player, season, 0, 3) or {}).get("appliedAverage")
     rec.update(l15=l15, l30=l30)
+    rec["late"] = slot is None and status is not None and view.late()  # a free agent we can only have from tomorrow
     rec.update(espn=espn, avg=avg, median=statistics.median(values) if known else None,
                top=max(values) if known else None, owned=(player.get("ownership") or {}).get("percentOwned"),
                last_news=player.get("lastNewsDate"), has_pos=bool(player.get("eligibleSlots")))
     return rec
+
+
+def misses_today(r):
+    """Today's game can't count for him any more: it has started, or he'd only join us tomorrow."""
+    return bool(r["locked"] or r.get("late"))
 
 
 def my_players(view):
@@ -274,7 +280,7 @@ def _player_brief(view, r, this_week, next_week, labels, strength=None):
     def games(sps):
         out = []
         for sp in sps:
-            if r["pro_team"] in view.schedule.day(sp):
+            if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and r.get("late")):
                 opp = view.schedule.opponent(sp, r["pro_team"])
                 out.append(labels[sp] + (f" vs {view.abbrev(opp)}" if opp is not None else ""))
         return out
@@ -285,7 +291,7 @@ def _player_brief(view, r, this_week, next_week, labels, strength=None):
         "model": _round(r["proj"]), "espn_proj": _round(r["espn"]), "season_avg": _round(r["avg"]), "gp": r["gp"],
         "last15_avg": _round(r.get("l15")), "last30_avg": _round(r.get("l30")),
         "owned_pct": None if r["owned"] is None else round(r["owned"]), "last_news": news,
-        "today": "game started" if r["locked"] else "plays" if r["gt"] else "no game",
+        "today": "game started" if r["locked"] else "too late: an add counts from tomorrow" if r.get("late") else "plays" if r["gt"] else "no game",
         "games_this_week": games(this_week), "games_next_week": games(next_week),
         "value_this_week_vs_opponents": week_value(view, r, this_week, strength or {}, view.cfg["gm"]),
         "value_next_week_vs_opponents": week_value(view, r, next_week, strength or {}, view.cfg["gm"]),
@@ -441,9 +447,9 @@ def game_value(view, r, sp, strength, g):
 
 
 def week_value(view, r, sps, strength, g):
-    """Sum of game_value over his team's games on these days (today only if it hasn't started)."""
+    """Sum of game_value over his team's games on these days (today only if it can still count)."""
     vals = [game_value(view, r, sp, strength, g) for sp in sps
-            if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and r["locked"])]
+            if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and misses_today(r))]
     return None if any(v is None for v in vals) else round(sum(vals), 1)
 
 
@@ -521,6 +527,7 @@ def build_brief(view, state, opener=espn_urlopen):
     brief = {
         "now": dt.datetime.fromtimestamp(view.now / 1000, cfg.tz()).strftime("%a %b %-d %Y %H:%M"),
         "scoring_period": view.cur,
+        "adds_count_from": "tomorrow (today's first game has started)" if view.late() else "today",
         "matchup_period": view.mp,
         "matchup_score": _matchup_score(view),
         "adds": {"used_this_week": budget.weekly_used, "pending_claims": len(budget.pending_claims), "weekly_limit": limit,
@@ -721,10 +728,10 @@ def start_share(view, r, g):
     return min(1.0, ((r.get("gp") or 0) + g["goalie_start_share"] * prior) / (team_gp + prior))
 
 
-def games_left(view, r, end, g):
-    """His team's games from today to `end`, today only if it hasn't started. For goalies, expected starts: from the quant
+def games_left(view, r, end, g, today=True):
+    """His team's games from today to `end`, today only if it can still count (never with today=False). For goalies, expected starts: from the quant
     tables if they have him, else the games times his start share."""
-    sps = [sp for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and r["locked"])]
+    sps = [sp for sp in range(view.cur, end + 1) if r["pro_team"] in view.schedule.day(sp) and not (sp == view.cur and (misses_today(r) or not today))]
     if r["pos"] == "G" and view.proj.goalie(r["n"]) is not None:
         starts = view.proj.goalies[norm(r["n"])]["games"]
         return sum(starts.get(view.schedule.date(sp, r["pro_team"]), (0, 0))[0] for sp in sps)
@@ -734,7 +741,8 @@ def games_left(view, r, end, g):
 
 def season_loss(view, drop, add, end, g):
     """Points the swap loses over the horizon on each view both players have (negative = it gains)."""
-    gd, ga = games_left(view, drop, end, g), games_left(view, add, end, g)
+    # a late add: the dropped player stays, and scores, through today
+    gd, ga = games_left(view, drop, end, g, today=not add.get("late")), games_left(view, add, end, g)
     return {label: drop[k] * gd - add[k] * ga for k, label in VIEWS if drop.get(k) is not None and add.get(k) is not None}
 
 
@@ -750,6 +758,8 @@ def start_gain(view, roster, drop, add):
     gain = 0
     for sp in range(view.cur, view.cur + max(1, view.days_left_in_week())):
         day = view.schedule.day(sp)
+        if sp == view.cur and add.get("late"):
+            continue  # both changes happen tomorrow
         if sp == view.cur:
             gain += _starts([r for r in after if r is not add or not add["locked"]], day) - _starts(roster, day)
         else:

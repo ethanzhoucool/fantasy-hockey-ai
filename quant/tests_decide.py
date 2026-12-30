@@ -139,6 +139,7 @@ def test_ir_and_locks():
     assert dc.stash(L(P(103, "DAY_TO_DAY")), fc, 4)[1] == [] and dc.stash(L(P(101, "OUT"), P(102, "OUT", 8)), fc, 4)[1] == []            # not eligible; slot taken
     f, ids = dc.with_locked(fc, {**L(P(101, team=9)), "locked": [9]}); assert ids == {"101", "201"} and f["players"]["201"]["avail"] == [0., .9] and f["players"]["101"]["avail"] == [.9, .9]
     assert dc.with_locked(fc, {**L(P(101)), "locked": [202]})[1] == {"202"} and fc["players"]["201"]["avail"] == [.9, .9]
+    f, ids = dc.with_locked(fc, {**L(P(101, team=9)), "locked": [], "late": True}); assert not ids and all(f["players"][i]["avail"] == [0., .9] for i in ("201", "202")) and f["players"]["101"]["avail"] == [.9, .9]
     print("IR stash only for OUT / IR into an empty slot; locks by team or player id")
 
 

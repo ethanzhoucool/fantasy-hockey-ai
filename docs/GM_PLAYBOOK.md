@@ -84,6 +84,9 @@ these moves yourself.
   empty. A bench player who has a game but can't get a slot (`benched_with_game`) scores nothing.
 - Use `days` in the brief. The NHL schedule is lumpy: one recent week had this many of our skaters playing:
   Mon 0, Tue 13, Wed 5, Thu 16, Fri 2, Sat 17, Sun 3. Slots go empty on light days and overflow on heavy ones.
+- **An add only counts today if it goes in before the day's first NHL game, whoever is playing in it.** After that he
+  joins us tomorrow, and the player dropped for him stays (and scores) through today. `adds_count_from` says which. So
+  after the first game never add someone for today's game, and never tell Ethan he plays for us today.
 - The league's top-scoring team uses all 7 adds every week. Volume matters, but only with players who actually
   fill slots.
 - Think about this week and next week together, but don't trust a formula. A simple look-ahead rule tested on one

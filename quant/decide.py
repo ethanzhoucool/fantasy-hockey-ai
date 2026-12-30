@@ -425,12 +425,12 @@ def healthy_on_ir(league, team):
 
 def with_locked(fc, league):
     """league["locked"]: NHL pro team ids or player ids whose game today has started -> (forecast without today's games for the free
-    agents among them, all locked player ids). Our own locked players keep their game in the simulator: it still counts for us."""
+    agents among them, all locked player ids). league["late"]: the day's first game has started, so no free agent can play for us today. Our own locked players keep their game in the simulator: it still counts for us."""
     L = {str(x) for x in league.get("locked") or ()}; own = [p for r in league["rosters"].values() for p in r]; free = league["available"]
     hit = lambda p: str(p["id"]) in L or str(p.get("proTeam")) in L; ids = {str(p["id"]) for p in own + free if hit(p)}
-    if not ids: return fc, ids
-    P = dict(fc["players"])
-    for i in {str(p["id"]) for p in free} & ids & set(P):
+    if not ids and not league.get("late"): return fc, ids
+    P = dict(fc["players"]); gone = {str(p["id"]) for p in free}
+    for i in (gone if league.get("late") else gone & ids) & set(P):
         P[i] = {**P[i], "avail": [0. if g[0] == fc["date"] else a for g, a in zip(P[i]["games"], P[i]["avail"])]}
     return {**fc, "players": P}, ids
 

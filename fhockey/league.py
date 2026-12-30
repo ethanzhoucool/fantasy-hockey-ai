@@ -176,6 +176,12 @@ class LeagueView:
     def games(self, sp=None):
         return self.schedule.day(self.cur if sp is None else sp)
 
+    def late(self):
+        """The day's first NHL game has started: ESPN puts a player added now on the roster from tomorrow, and the one
+        dropped for him stays through today. (All 26 late adds in this league, Nov-Dec 2026, worked that way.)"""
+        first = self.schedule.first_game(self.cur)
+        return first is not None and self.now >= first
+
     def abbrev(self, pro_team_id):
         return self.schedule.abbrev.get(pro_team_id, str(pro_team_id))
 

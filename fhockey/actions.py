@@ -88,6 +88,9 @@ def run_pickups(view, execute, extra_ids=(), state=None):
 def run_stream(view, execute, state=None):
     scfg, rules = view.cfg["stream"], view.cfg["rules"]
     state = state if state is not None else {}
+    if view.late():
+        reason = "today's first game has started, so an add counts from tomorrow"
+        return {"line": f"stream: no move ({reason})", "ok": False, "executed": False, "plan": {"ok": False, "reason": reason}}
     ros = view.roster()
     res = L.optimize(ros)
     budget = view.budget()

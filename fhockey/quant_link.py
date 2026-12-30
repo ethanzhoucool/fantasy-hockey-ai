@@ -41,7 +41,7 @@ def snapshot(view, pool=700, goalies=80, forbid=None, **limits):
     budget = view.budget()
     periods = ((c.settings().get("settings") or {}).get("scheduleSettings") or {}).get("matchupPeriodCount")
     today = view.schedule.day(view.cur)
-    return {"locked": sorted(t for t, ms in today.items() if ms and ms <= view.now), **{k: sorted(v) for k, v in limits.items()},
+    return {"late": view.late(), "locked": sorted(t for t, ms in today.items() if ms and ms <= view.now), **{k: sorted(v) for k, v in limits.items()},
             "forbidden": forbid(list(entries.values())) if forbid else {}, "schedSettings": {"matchupPeriodCount": periods}, "ts": view.now, "sp": view.cur, "mp": view.mp, "teamId": view.team_id, "adds_used": budget.committed,
             "add_limit": view.cfg["rules"]["weekly_add_limit"], "in_trades": sorted(view.pending_trade_ids()),
             "return_dates": (view.cfg.get("gm") or {}).get("return_dates") or {}, "matchupPeriods": view.settings.get("matchupPeriods"), "rosters": rosters, "available": list(free.values()),

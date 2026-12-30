@@ -26,7 +26,7 @@ def view(teams=2, free=150):
         settings=lambda: {"settings": {"scheduleSettings": {"matchupPeriodCount": 23}}},
         matchup=lambda: {"schedule": [{"matchupPeriodId": 1, "home": {"teamId": 1, "totalPoints": 3.5}}]})
     return SimpleNamespace(
-        client=client, now=1, cur=10, mp=2, team_id=1, cfg=Cfg(rules={"weekly_add_limit": 7}, gm={"return_dates": {"Hurt Guy": "2026-12-31"}}),
+        client=client, late=lambda: True, now=1, cur=10, mp=2, team_id=1, cfg=Cfg(rules={"weekly_add_limit": 7}, gm={"return_dates": {"Hurt Guy": "2026-12-31"}}),
         settings={"matchupPeriods": {"1": [1]}}, schedule=SimpleNamespace(games={}, opp={}, abbrev={}, day=lambda sp: {1: 1, 2: 99}),
         budget=lambda: SimpleNamespace(committed=3), pending_trade_ids=lambda: {9})
 
@@ -38,6 +38,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual((s["sp"], s["adds_used"], s["add_limit"], s["in_trades"]), (10, 3, 7, [9]))
         self.assertEqual(s["return_dates"], {"Hurt Guy": "2026-12-31"})
         self.assertEqual(s["locked"], [1])  # team 1's game has started, team 2's hasn't
+        self.assertTrue(s["late"])
         self.assertEqual(s["rosters"][1][0]["slot"], 3)
         self.assertEqual(len(s["available"]), 150)  # the goalie list repeats them: counted once
         self.assertEqual((s["available"][0]["status"], s["available"][0]["waiver_date"]), ("WAIVERS", 5))
