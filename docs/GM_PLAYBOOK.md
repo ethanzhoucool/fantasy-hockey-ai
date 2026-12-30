@@ -27,7 +27,8 @@ Opponents matter. Each game in `games_this_week` and `games_next_week` names the
 gives every NHL team's points percentage and goals for and against per game. `value_this_week_vs_opponents` (and
 next week's) adds up a player's expected points over those games. For a skater, each game is scaled by how much
 the opponent allows, home ice and back-to-backs. For a goalie, each game uses his start share, his win chance against that opponent (a win is 4)
-and the opponent's scoring (each goal against is -2). A goalie facing a top team can be worth about zero that night.
+and the opponent's scoring (each goal against is -2). A goalie facing a top team can be worth about zero that night;
+the daily lineup benches one expected to score below zero, and the empty slot scores 0. Fill it only with an add that is worth it on its own.
 These totals don't know which days have open slots: check `days`.
 
 **Never cut a real asset on one number.** Compare all three, and use `owned_pct` as the market's opinion. A model-

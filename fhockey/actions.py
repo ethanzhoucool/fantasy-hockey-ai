@@ -7,6 +7,14 @@ from .espn import EspnError
 from .players import prep
 
 
+def rate_goalies(view, ros, sp):
+    """Give each goalie his expected points in that day's game (chance to start x points a start), where known."""
+    for p in ros:
+        if p["pos"] == "G" and p["plays"]:
+            p["tonight"] = view.proj.game(p["n"], "G", view.abbrev(p["pro_team"]), view.schedule.date(sp, p["pro_team"]), None)
+    return ros
+
+
 def run_lineup(view, execute, sp=None):
     sp = view.cur if sp is None else int(sp)
     if sp == view.cur:
@@ -18,7 +26,7 @@ def run_lineup(view, execute, sp=None):
         ros = [prep(e["playerPoolEntry"]["player"], e.get("lineupSlotId"), g, view.now, view.proj,
                     view.cfg.season, view.cfg["value_overrides"])
                for e in (team.get("roster") or {}).get("entries") or []]
-    res = L.optimize(ros)
+    res = L.optimize(rate_goalies(view, ros, sp))
     n = len(res["items"])
     ok = True
     if not n:

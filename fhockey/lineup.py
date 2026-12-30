@@ -3,8 +3,16 @@
 Starts the highest-value players whose NHL team plays today: 9 F, 5 D, 1 UTIL (any skater), 2 G.
 Players whose game has started (locked) and the IR slot are never moved. Moves are minimal: an idle starter
 keeps his slot unless a playing player needs it.
+
+Goalies are ranked by tonight's expected points when the quant tables have the game ("tonight"), and one expected to
+lose points sits: an empty goalie slot scores 0. ESPN accepts a sixth bench player when a starting slot is empty.
 """
 from .players import CAP, OUT, SLOT, SLOT_NAME, STARTING
+
+
+def worth(p):
+    """What he is worth in tonight's lineup."""
+    return p["v"] if p.get("tonight") is None else p["tonight"]
 
 
 def optimize(ros):
@@ -15,8 +23,10 @@ def optimize(ros):
         if p["id"] in fixed and p["slot"] in left:
             left[p["slot"]] -= 1
     want = {}
-    cands = sorted((p for p in ros if p["id"] not in fixed and p["plays"]), key=lambda p: -p["v"])
+    cands = sorted((p for p in ros if p["id"] not in fixed and p["plays"]), key=lambda p: -worth(p))
     for p in cands:
+        if p["pos"] == "G" and worth(p) < 0:
+            continue
         s = SLOT["G"] if p["pos"] == "G" else SLOT["D"] if p["pos"] == "D" else SLOT["F"]
         if left[s] > 0:
             want[p["id"]] = s
@@ -54,7 +64,7 @@ def optimize(ros):
         "items": items,
         "final": final,
         "starters": starters,
-        "proj_pts": sum(p["v"] for p in starters),
+        "proj_pts": sum(worth(p) for p in starters),
         "empty": {s: CAP[s] - filled[s] for s in CAP},
         "benched": [p for p in ros if p["plays"] and final[p["id"]] == SLOT["BE"]],
         "hurt": [p for p in ros if p["inj"] in OUT and p["slot"] != SLOT["IR"]],
@@ -65,7 +75,7 @@ def optimize(ros):
 def report(res, sp, saved):
     lines = [f"sp {sp} | {saved} | {len(res['starters'])} starters, ~{res['proj_pts']:.1f} proj pts"]
     if res["benched"]:
-        lines.append("benched despite game: " + ", ".join(f"{p['n']}({p['v']:.1f})" for p in res["benched"]))
+        lines.append("benched despite game: " + ", ".join(f"{p['n']}({worth(p):.1f})" for p in res["benched"]))
     if res["hurt"]:
         lines.append("out but not on IR: " + ", ".join(f"{p['n']} {p['inj']}" for p in res["hurt"]))
     if res["ir_ok"]:

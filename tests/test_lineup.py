@@ -45,6 +45,44 @@ class OptimizerTest(unittest.TestCase):
         self.assertEqual(f[202], BE)  # third goalie sits; goalies never take UTIL
         self.assertEqual(res["empty"], {F: 0, D: 0, U: 0, G: 0})
 
+    def goalies(self, *tonight, **more):
+        return [dict(prepped(200 + i, f"g{i}", "G", G if i < 2 else BE, 2.0 - i * 0.1, gt=LATER, **more), tonight=x)
+                for i, x in enumerate(tonight)]
+
+    def test_goalie_expected_to_lose_points_sits(self):
+        res = optimize(self.goalies(-0.3, 0.1))
+        self.assertEqual((res["final"][200], res["final"][201]), (BE, G))
+        self.assertEqual(moves(res), {200: (G, BE)})
+        self.assertAlmostEqual(res["proj_pts"], 0.1)
+
+    def test_goalies_ranked_by_tonight(self):
+        res = optimize(self.goalies(0.4, 1.5, 1.1))
+        self.assertEqual([res["final"][i] for i in (200, 201, 202)], [BE, G, G])
+
+    def test_goalie_without_a_forecast_starts(self):
+        res = optimize(self.goalies(None, None))
+        self.assertEqual(moves(res), {})
+
+    def test_benched_goalie_comes_back(self):
+        ros = self.goalies(0.9, 1.0)
+        ros[0]["slot"] = BE
+        self.assertEqual(moves(optimize(ros)), {200: (BE, G)})
+
+    def test_started_goalie_never_moves(self):
+        self.assertEqual(moves(optimize(self.goalies(-2.0, -2.0, locked=True))), {})
+
+    def test_run_lineup_uses_the_days_forecast(self):
+        env = Env()
+        try:
+            view = env.view()
+            names = [p["n"] for p in view.roster() if p["pos"] == "G" and p["plays"] and not p["locked"]]
+            view.proj.game = lambda n, *a: -0.5 if n == names[0] else 1.0
+            r = actions.run_lineup(view, execute=False)
+        finally:
+            env.close()
+        self.assertTrue(names)
+        self.assertIn(names[0], [p["n"] for p in r["result"]["benched"]])
+
     def test_day_to_day_counts_half(self):
         # healthy 1.3 > healthy 1.2 > DAY_TO_DAY 2.2 (worth 1.1 today)
         ros = [prepped(i, f"f{i}", "F", F, 2.5, gt=LATER) for i in range(8)]
