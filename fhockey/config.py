@@ -113,6 +113,11 @@ DEFAULTS = {
         # unless the swap gains at least form_override_starts lineup starts this week
         "form_gap": 0.3,
         "form_override_starts": 2,
+        # timing: a swap is refused today if making it later this week is worth at least wait_gain more points to us.
+        "wait_gain": 1.0,
+        # And if waiting costs nothing, when this week's opponent could pick the dropped player up in time to use him.
+        # Only for players at least this widely owned: others are rarely picked up within the week.
+        "opponent_grab_owned": 80,
         # prior for a goalie's start share (an assumption, not measured); gm.start_share pulls his real share toward it
         "goalie_start_share": 0.6,
         "trigger_margin": 0.2,  # a newly available player wakes Opus if he beats my weakest by this much

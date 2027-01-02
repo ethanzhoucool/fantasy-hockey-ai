@@ -501,6 +501,8 @@ def build_brief(view, state, opener=espn_urlopen):
     extra |= {x["add"] for k in ("moves_today", "alternatives") for x in (engine or {}).get(k, ())}
     pool = candidate_pool(view, g, extra)
 
+    if engine:
+        add_timing(view, engine, roster, pool, g)
     strength = team_strength(opener, view.schedule)
 
     def player(r, **more):
@@ -537,7 +539,7 @@ def build_brief(view, state, opener=espn_urlopen):
                    "max_moves_left_today": max(0, g["max_moves_per_day"] - moves_today),
                    "core_floor_skater": g["core_floor"], "core_floor_goalie": g["core_floor_goalie"],
                    **{k: g[k] for k in ("reserve_adds", "max_season_loss", "keep_new_add_hours", "readd_block_days",
-                                        "form_gap", "form_override_starts")},
+                                        "form_gap", "form_override_starts", "wait_gain", "opponent_grab_owned")},
                    "season_phase": season_horizon(view)[1],
                    "live_offer_cut_limits": g["offer_cut_limits"],
                    "waiver_claims_blocked": view.now - gs.get("claim_failed_at", 0) < CLAIM_BLOCK_MS},
@@ -767,6 +769,63 @@ def start_gain(view, roster, drop, add):
     return gain
 
 
+def _lineup_points(view, rows, sp, g):
+    """Points the best lineup of these players should score on one day. Someone who is out counts for nothing."""
+    day, pts = view.schedule.day(sp), {"F": [], "D": [], "G": []}
+    for r in rows:
+        if r["slot"] == SLOT["IR"] or r["inj"] in OUT or r["pro_team"] not in day:
+            continue
+        v = game_value(view, r, sp, {}, g) or 0
+        pts[r["pos"]].append(max(0, v * (0.5 if r["inj"] == "DAY_TO_DAY" else 1)))
+    for v in pts.values():
+        v.sort(reverse=True)
+    spare = sorted(pts["F"][ROSTER_MIN["F"]:] + pts["D"][ROSTER_MIN["D"]:], reverse=True)
+    return sum(sum(v[:ROSTER_MIN[pos]]) for pos, v in pts.items()) + sum(spare[:CAP[SLOT["UTIL"]]])
+
+
+WAIVER_DAYS = 2  # a player dropped today clears waivers overnight after a full day, so he can play from two days on
+
+
+def wait_fail(view, roster, drop, add, g):
+    """Why this swap should wait until later this week, or None. Waiting costs no extra add, so the dropped player should
+    play his useful games for us first. Only for free agents: a waiver claim has its own clock."""
+    if add.get("status") != "FREEAGENT":
+        return None
+    after = [r for r in roster if r["id"] != drop["id"]] + [add]
+    end = view.cur + max(1, view.days_left_in_week()) - 1
+    first = view.cur + bool(add.get("late"))  # the day the swap would count from
+    before_pts, after_pts = ({sp: _lineup_points(view, rows, sp, g) for sp in range(first, end + 1)} for rows in (roster, after))
+    total = lambda start: sum(before_pts[sp] if sp < start else after_pts[sp] for sp in range(first, end + 1))
+    days = range(first + 1, end + 1)
+    if not days:
+        return None
+    label = _weeks(view)[2]
+    most = max(total(sp) for sp in days)
+    best = next(sp for sp in days if total(sp) >= most - 0.3)  # no extra days for a few tenths: the add could be taken
+    gain = total(best) - total(first)
+    if gain >= g["wait_gain"]:
+        return f"better on {label[best]}: {drop['n']} plays for us first, about {gain:.1f} more points this week"
+    # the opponent's side: games he could still play for them this week, if dropped on that day
+    theirs = lambda day: sum(1 for sp in range(day + WAIVER_DAYS, end + 1) if drop["pro_team"] in view.schedule.day(sp))
+    if (drop.get("owned") or 0) < g["opponent_grab_owned"] or drop["inj"] in OUT:
+        return None
+    for sp in days:
+        if total(sp) >= total(first) - 0.05 and theirs(sp) < theirs(view.cur):
+            return (f"wait until {label[sp]}: it costs us nothing, and {drop['n']} ({drop['owned']:.0f}% owned) could clear "
+                    f"waivers in time to play {theirs(view.cur)} more this week for our opponent")
+    return None
+
+
+def add_timing(view, engine, roster, pool, g):
+    """Mark the engine's swaps that the timing rule would refuse today, so Opus doesn't spend its plan on them."""
+    mine, free = {str(r["id"]): r for r in roster}, {str(r["id"]): r for r in pool}
+    for x in [*engine.get("moves_today", ()), *engine.get("alternatives", ())]:
+        drop, add = mine.get(str(x.get("drop"))), free.get(str(x.get("add")))
+        why = drop and add and wait_fail(view, roster, drop, add, g)
+        if why:
+            x["refused_today"] = why
+
+
 def my_history(view, gs):
     """{"added": {id: sp}, "dropped": {id: sp}}: my executed adds and drops in the lookback, latest first wins."""
     added, dropped = {}, {}
@@ -787,6 +846,8 @@ def my_history(view, gs):
 
 def form_fail(view, roster, drop, add, g):
     """Why recent form forbids the swap, or None."""
+    if drop.get("avg") is not None and add.get("avg") is not None and add["avg"] > drop["avg"]:
+        return None  # the season average counts for more than a hot month
     form = [(drop.get(k), add.get(k)) for k in ("l15", "l30")]
     if (drop["pos"] == "G") != (add["pos"] == "G") or any(a is None or b is None or a - b < g["form_gap"] for a, b in form):
         return None
@@ -816,8 +877,8 @@ def forbidden_pairs(view, roster, entries, committed):
 
 
 def owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed):
-    """The owner's standing rules that used to live only in the prompt: season-points check, reserve add, churn and
-    recent form. Empty = fine. drop None: the add fills an open spot. add in the IR slot: he comes back in the drop's place,
+    """The owner's standing rules that used to live only in the prompt: season-points check, reserve add, churn, recent
+    form and timing. Empty = fine. drop None: the add fills an open spot. add in the IR slot: he comes back in the drop's place,
     which costs no add."""
     back = add["slot"] == SLOT["IR"]
     g, limit = cfg["gm"], cfg["rules"]["weekly_add_limit"]
@@ -852,7 +913,8 @@ def owner_rule_fails(m, view, roster, drop, add, budget, cfg, gs, committed):
             fails.append(f"{drop['n']} was added {view.cur - added_at} days ago and hasn't played for us yet")
 
     form = None if back else form_fail(view, roster, drop, add, g)  # he hasn't played lately, so his form says nothing
-    return fails + [form] if form else fails
+    wait = None if back else wait_fail(view, roster, drop, add, g)
+    return fails + [why for why in (form, wait) if why]
 
 
 def check_move(m, view, roster, x, budget, cfg, st, ctx):

@@ -31,6 +31,11 @@ and the opponent's scoring (each goal against is -2). A goalie facing a top team
 the daily lineup benches one expected to score below zero, and the empty slot scores 0. Fill it only with an add that is worth it on its own.
 These totals don't know which days have open slots: check `days`.
 
+**The season average counts for more than the last 15 days.** When you compare two players, start with `season_avg` (if both
+have played enough games), next to the model and ESPN. Then look at `last30_avg`, and use `last15_avg` only to split players
+who are otherwise even. Never drop the player with the better season average just because the other one had a hot two weeks:
+the case has to come from more useful games, a changed role, or the other values.
+
 **Never cut a real asset on one number.** Compare all three, and use `owned_pct` as the market's opinion. A model-
 only edge has been wrong before: one defenseman the model had at 2.02 was projected at 2.31 by ESPN and was actually
 scoring 2.36. Check `news` and `last_news` for role changes, injuries and line moves. Anything you rely on must be
@@ -48,9 +53,9 @@ are fractions: 0.014 is 1.4 percentage points. `alternatives` are either/or, not
 `clears: true` are worth making.
 
 - **The engine advises; you decide.** Start from `moves_today`, but check each move yourself before making it: all three
-  values, `l15` and `l30`, ice time and power-play role, news from the last 7 days, and who actually starts because of it.
+  values, season average first, then recent form, ice time and power-play role, news from the last 7 days, and who actually starts because of it.
   Say in your reason why you agree or disagree.
-- **On a close call, keep the player who is hot.** A call is close when the engine's gain only just beats `bar`, or when the
+- **On a close call, keep the player with the better season average.** If those are about even too, keep the hotter one. A call is close when the engine's gain only just beats `bar`, or when the
   three values don't agree on who is better. Holding costs little and the move is looked at again tomorrow.
 - **When the gain is clear, a streak alone is not a reason to refuse.** On past seasons a 15-day streak predicted almost
   nothing beyond a player's season numbers. More ice time, a power-play promotion, an injury, a lost line spot or a goalie
@@ -131,7 +136,12 @@ A move that breaks one is rejected and reported, and the rest of the plan still 
 - **Churn:** no dropping a player we added until he has played a game for us (or `keep_new_add_hours` passed), no
   re-adding a player we dropped in the last `readd_block_days` days, and never a waiver claim on our own drop.
 - **Recent form:** no dropping a player whose `last15_avg` and `last30_avg` both beat the add's by `form_gap` or more,
-  unless the swap gains at least `form_override_starts` lineup starts this week.
+  unless the add has the better season average or the swap gains at least `form_override_starts` lineup starts this week.
+- **Timing:** a swap is refused today if making it later this week is worth `wait_gain` or more points to us, because the
+  dropped player still has games we can use. It is also refused if waiting costs nothing and a player owned in
+  `opponent_grab_owned`% of leagues or more could clear waivers in time to play for this week's opponent. Waiting
+  uses no extra add. The engine's moves that break this say `refused_today` and why: put the swap in `remember` for the day
+  it names, and don't propose it today.
 
 ## Live trade offers
 

@@ -117,6 +117,8 @@ class Env:
                 "timezone": "UTC", "refresh_projections": False, "quant_python": str(FIX / "no-such-python"), "proj_file": str(FIX / "proj.json"),
                 "trades_dir": str(root / "trades"), "memory_dir": str(root / "memory")}
         data.update(cfg_overrides)
+        # the fixture swaps drop players with games left: the timing rule has its own tests (test_wait.py)
+        data["gm"] = {"wait_gain": 1e9, "opponent_grab_owned": 101, **(data.get("gm") or {})}
         self.cfg = Config(data, config_dir=root / "config", state_dir=root / "state", log_dir=root / "logs")
         self.cfg.save()
         save_auth(self.cfg.auth_file, TEST_SWID, TEST_S2)
